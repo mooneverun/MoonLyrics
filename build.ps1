@@ -1,5 +1,9 @@
-param([string]$Python = 'python', [switch]$Portable)
+param([string]$Python = 'python', [switch]$Portable, [string]$WorkRoot = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
+$moonWorkRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($WorkRoot)
+$moonBuildDir = Join-Path $moonWorkRoot 'build'
+$moonDistDir = Join-Path $moonWorkRoot 'dist'
+$moonBundleDir = Join-Path $moonDistDir 'MoonLyrics'
 $moonOriginalPath = $env:PATH
 Push-Location $PSScriptRoot
 try {
@@ -12,8 +16,8 @@ try {
     $moonVersionTuple = $moonVersionParts -join ', '
     $moonFileVersion = $moonVersionParts -join '.'
     $moonVersionFlags = if ($moonVersionMatch.Groups[4].Success) { 2 } else { 0 }
-    New-Item -ItemType Directory -Path (Join-Path $PSScriptRoot 'build') -Force | Out-Null
-    $moonVersionFile = Join-Path $PSScriptRoot 'build\version_info.txt'
+    New-Item -ItemType Directory -Path $moonBuildDir -Force | Out-Null
+    $moonVersionFile = Join-Path $moonBuildDir 'version_info.txt'
     @"
 VSVersionInfo(
   ffi=FixedFileInfo(filevers=($moonVersionTuple), prodvers=($moonVersionTuple), mask=0x3f,
@@ -30,7 +34,7 @@ VSVersionInfo(
 "@ | Set-Content -LiteralPath $moonVersionFile -Encoding utf8
     # A one-folder payload avoids PyInstaller's hard dependency on TEMP at startup.
     # The single-file launcher chooses a writable extraction location first.
-    & $moonPython -m PyInstaller --noconfirm --clean --onedir --windowed --noupx `
+    & $moonPython -B -m PyInstaller --noconfirm --clean --onedir --windowed --noupx `
         --version-file $moonVersionFile `
         --icon (Join-Path $PSScriptRoot 'assets\moonlyrics-icon.ico') `
         --add-data "$(Join-Path $PSScriptRoot 'assets\moonlyrics-icon.ico');assets" `
@@ -45,15 +49,15 @@ VSVersionInfo(
         --add-data "$(Join-Path $PSScriptRoot 'assets\Glasswork-LICENSE.txt');assets" `
         --add-data "$(Join-Path $PSScriptRoot 'assets\Atrium-LICENSE.txt');assets" `
         --add-data "$(Join-Path $PSScriptRoot 'VERSION');." `
-        --name MoonLyrics --collect-data opencc --distpath (Join-Path $PSScriptRoot 'dist') `
-        --workpath (Join-Path $PSScriptRoot 'build') --specpath (Join-Path $PSScriptRoot 'build') main.py
+        --name MoonLyrics --collect-data opencc --hidden-import moonlyrics.windows.__main__ `
+        --distpath $moonDistDir --workpath $moonBuildDir --specpath $moonBuildDir main.py
     if ($LASTEXITCODE -ne 0) { throw 'MoonLyrics build failed.' }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'README.zh-CN.md'), (Join-Path $PSScriptRoot 'LICENSE') -Destination (Join-Path $PSScriptRoot 'dist\MoonLyrics')
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'README.md'), (Join-Path $PSScriptRoot 'README.zh-CN.md'), (Join-Path $PSScriptRoot 'LICENSE') -Destination $moonBundleDir
     if (-not $Portable) {
-        & $moonPython (Join-Path $PSScriptRoot 'packaging\package_singlefile.py') `
-            --folder (Join-Path $PSScriptRoot 'dist\MoonLyrics') `
-            --output (Join-Path $PSScriptRoot 'dist\MoonLyrics.exe') `
-            --work (Join-Path $PSScriptRoot 'build\launcher') --version $moonVersion `
+        & $moonPython -B (Join-Path $PSScriptRoot 'packaging\package_singlefile.py') `
+            --folder $moonBundleDir `
+            --output (Join-Path $moonDistDir 'MoonLyrics.exe') `
+            --work (Join-Path $moonBuildDir 'launcher') --version $moonVersion `
             --icon (Join-Path $PSScriptRoot 'assets\moonlyrics-icon.ico')
         if ($LASTEXITCODE -ne 0) { throw 'MoonLyrics single-file launcher build failed.' }
     }

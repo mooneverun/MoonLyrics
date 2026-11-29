@@ -1,5 +1,6 @@
 """Exercise the real local IPC and the startup guard's profile scope."""
 
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -112,6 +113,17 @@ class SingleInstanceTests(unittest.TestCase):
         instance.return_value.start.return_value = False
         self.assertEqual(self.launch(instance=instance, run=run), 0)
         instance.assert_called_once_with(self.profile)
+        instance.return_value.close.assert_called_once()
+        run.assert_not_called()
+
+    def test_single_instance_startup_failure_uses_saved_language(self):
+        (self.profile / "settings.json").write_text(json.dumps({"language": "ja"}), encoding="utf-8")
+        instance, run = Mock(), Mock()
+        instance.return_value.start.side_effect = OSError("Internal Qt socket diagnostic")
+        with patch.object(app.QMessageBox, "critical") as message, patch.object(app.windows.LOG, "exception"):
+            self.assertEqual(self.launch(instance=instance, run=run), 1)
+        self.assertEqual(message.call_args.args[1:], (
+            "MoonLyrics を起動できません", "MoonLyrics とのローカル通信を確立できませんでした。もう一度お試しください。"))
         instance.return_value.close.assert_called_once()
         run.assert_not_called()
 

@@ -1,4 +1,4 @@
-"""Settings text only; song metadata and lyric contents keep their own language."""
+"""Application UI text; song metadata and lyrics keep their own language."""
 import re
 
 from opencc import OpenCC
@@ -10,11 +10,11 @@ TEXTS = {
     "选择歌词": ("Choose lyrics", "歌詞を選択", "가사 선택"),
     "输入歌曲名或歌手": ("Enter a song or artist", "曲名またはアーティストを入力", "곡명 또는 아티스트 입력"),
     "搜索": ("Search", "検索", "검색"),
-    "导入本地 LRC": ("Import local lyrics", "ローカル歌詞を読み込む", "로컬 가사 가져오기"),
+    "导入本地歌词": ("Import local lyrics", "ローカルの歌詞を読み込む", "로컬 가사 가져오기"),
     "同步歌词文件 (*.lrc *.yrc *.krc)": ("Timed lyrics (*.lrc *.yrc *.krc)", "同期歌詞ファイル (*.lrc *.yrc *.krc)", "동기화 가사 파일 (*.lrc *.yrc *.krc)"),
     "应用所选歌词": ("Apply selected lyrics", "選択した歌詞を適用", "선택한 가사 적용"),
     "候选歌词": ("Lyric candidates", "歌詞の候補", "가사 후보"),
-    "当前已选": ("Currently selected", "適用中", "현재 선택됨"),
+    "当前已选": ("Currently selected", "適用中", "현재 적용 중"),
     "待人工确认": ("Needs review", "確認が必要", "확인 필요"),
     "搜索结果": ("Search result", "検索結果", "검색 결과"),
     "搜索候选歌词或导入文件": ("Search for lyrics or import a file", "歌詞を検索するかファイルを読み込んでください", "가사를 검색하거나 파일을 가져오세요"),
@@ -188,6 +188,39 @@ TEXTS = {
     "无法创建显卡绘制缓冲区": ("Could not create graphics buffers", "描画バッファを作成できません", "그래픽 버퍼를 만들 수 없습니다"),
     "无法创建模糊缓冲区": ("Could not create blur buffers", "ぼかしバッファを作成できません", "흐림 효과 버퍼를 만들 수 없습니다"),
     "MoonLyrics 无法启动": ("MoonLyrics could not start", "MoonLyrics を起動できません", "MoonLyrics를 시작할 수 없습니다"),
+    "无法与 MoonLyrics 建立本地通信，请重试。": ("Could not establish local communication with MoonLyrics. Try again.", "MoonLyrics とのローカル通信を確立できませんでした。もう一度お試しください。", "MoonLyrics와 로컬 통신을 연결할 수 없습니다. 다시 시도하세요."),
+}
+TRADITIONAL_TEXTS = {
+    "歌词字号": "歌詞字級",
+    "输入歌曲名或歌手": "輸入歌名或歌手",
+    "搜索": "搜尋",
+    "导入本地歌词": "匯入本機歌詞",
+    "应用所选歌词": "套用所選歌詞",
+    "当前已选": "目前使用中",
+    "待人工确认": "待確認",
+    "搜索结果": "搜尋結果",
+    "搜索候选歌词或导入文件": "搜尋歌詞或匯入檔案",
+    "未找到候选歌词": "找不到候選歌詞",
+    "正在搜索候选歌词…": "正在搜尋候選歌詞…",
+    "正在获取所选歌词…": "正在取得所選歌詞…",
+    "正在导入歌词…": "正在匯入歌詞…",
+    "无法取得所选候选的同步歌词": "無法取得這個候選項目的同步歌詞",
+    "已应用所选歌词": "已套用所選歌詞",
+    "同步歌词文件 (*.lrc *.yrc *.krc)": "同步歌詞檔案 (*.lrc *.yrc *.krc)",
+    "请选择 LRC、YRC 或 KRC 文件": "請選擇 LRC、YRC 或 KRC 檔案",
+    "歌词文件超过 1 MB": "歌詞檔案超過 1 MB",
+    "无法读取歌词文件": "無法讀取歌詞檔案",
+    "文件中没有可用的同步歌词": "檔案中沒有可用的同步歌詞",
+    "本地歌词": "本機歌詞",
+    "已导入本地歌词": "已匯入本機歌詞",
+    "歌词操作失败，请重试": "無法處理歌詞，請再試一次",
+    "自定义位置": "自訂位置",
+    "新加坡": "新加坡",
+    "台湾": "台灣",
+    "取样后端：{backend}": "畫面擷取方式：{backend}",
+    "Windows 放大镜": "Windows 放大鏡",
+    "Windows 图形捕获（WGC）": "Windows 圖形擷取（WGC）",
+    "无法与 MoonLyrics 建立本地通信，请重试。": "無法與 MoonLyrics 建立本機通訊，請再試一次。",
 }
 _traditional = OpenCC("s2t")
 
@@ -195,7 +228,7 @@ _traditional = OpenCC("s2t")
 def translate(language, text, **values):
     language = {"en_US": "en", "ja_JP": "ja", "ko_KR": "ko"}.get(language, language)
     if language == "zh_TW":
-        result = _traditional.convert(text)
+        result = TRADITIONAL_TEXTS[text] if text in TRADITIONAL_TEXTS else _traditional.convert(text)
     elif language in ("en", "ja", "ko") and text in TEXTS:
         result = TEXTS[text][("en", "ja", "ko").index(language)]
     else:

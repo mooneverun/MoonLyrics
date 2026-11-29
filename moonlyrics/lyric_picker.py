@@ -74,7 +74,7 @@ class LyricPickerDialog(QDialog):
         self.keyword.setPlaceholderText(self.tr_text("输入歌曲名或歌手"))
         self.keyword.setAccessibleName(self.keyword.placeholderText())
         self.search_button.setText(self.tr_text("搜索"))
-        self.import_button.setText(self.tr_text("导入本地 LRC"))
+        self.import_button.setText(self.tr_text("导入本地歌词"))
         self.apply_button.setText(self.tr_text("应用所选歌词"))
         self.candidates.setAccessibleName(self.tr_text("候选歌词"))
         self.status.setText(self.tr_text(self.status_text))
@@ -136,7 +136,7 @@ class LyricPickerDialog(QDialog):
             self.candidate_selected.emit(self.choices[self.candidates.currentRow()])
 
     def choose_file(self):
-        path, _ = QFileDialog.getOpenFileName(self, self.tr_text("导入本地 LRC"), "",
+        path, _ = QFileDialog.getOpenFileName(self, self.tr_text("导入本地歌词"), "",
                                              self.tr_text("同步歌词文件 (*.lrc *.yrc *.krc)"))
         if path and not sip.isdeleted(self) and self.isVisible():
             self.file_selected.emit(path)

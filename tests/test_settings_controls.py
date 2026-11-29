@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from moonlyrics import __version__
-from moonlyrics.i18n import LANGUAGES, TEXTS, translate, translate_message
+from moonlyrics.i18n import LANGUAGES, TEXTS, TRADITIONAL_TEXTS, translate, translate_message
 from moonlyrics.styles import DEFAULTS, STOREFRONTS, normalized
 
 if sys.platform == "win32":
@@ -25,13 +25,36 @@ if sys.platform == "win32":
 class SettingsTextTests(unittest.TestCase):
     def test_every_translation_preserves_format_fields(self):
         def fields(text):
-            return {name for _, name, _, _ in Formatter().parse(text) if name is not None}
+            return {(name, spec, conversion) for _, name, spec, conversion in Formatter().parse(text)
+                    if name is not None}
+
+        locales = ("zh_CN", "zh_TW", "en_US", "ja_JP", "ko_KR")
         for source, translations in TEXTS.items():
             self.assertEqual(len(translations), 3, source)
-            for text in translations:
-                self.assertTrue(text.strip(), source)
-                self.assertEqual(fields(source), fields(text), source)
-            self.assertEqual(fields(source), fields(translate("zh_TW", source)), source)
+            for locale in locales:
+                with self.subTest(locale=locale, source=source):
+                    text = translate(locale, source)
+                    self.assertTrue(text.strip())
+                    self.assertEqual(fields(source), fields(text))
+            for locale, expected in zip(locales[2:], translations):
+                self.assertEqual(translate(locale, source), expected, source)
+
+    def test_release_ui_keys_are_registered(self):
+        keys = {
+            *STOREFRONTS.values(), "歌词字号", "自定义位置", "选择歌词",
+            "输入歌曲名或歌手", "搜索", "导入本地歌词", "同步歌词文件 (*.lrc *.yrc *.krc)",
+            "应用所选歌词", "候选歌词", "当前已选", "待人工确认", "搜索结果",
+            "搜索候选歌词或导入文件", "未找到候选歌词", "正在搜索候选歌词…",
+            "正在获取所选歌词…", "正在导入歌词…", "无法取得所选候选的同步歌词",
+            "已应用所选歌词", "请选择 LRC、YRC 或 KRC 文件", "歌词文件超过 1 MB",
+            "无法读取歌词文件", "文件中没有可用的同步歌词", "本地歌词",
+            "已导入本地歌词", "歌词操作失败，请重试", "取样后端：{backend}",
+            "Windows 放大镜", "Windows 图形捕获（WGC）", "MoonLyrics 无法启动",
+            "无法与 MoonLyrics 建立本地通信，请重试。",
+        }
+        self.assertFalse(keys - TEXTS.keys())
+        self.assertFalse(TRADITIONAL_TEXTS.keys() - TEXTS.keys())
+        self.assertEqual(translate("zh_TW", "导入本地歌词"), "匯入本機歌詞")
 
     def test_language_width_and_fps_preferences_round_trip_and_migrate(self):
         for language in LANGUAGES:

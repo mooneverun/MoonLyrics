@@ -4,19 +4,23 @@ English · [简体中文](README.zh-CN.md)
 
 Floating desktop lyrics for Apple Music on Windows, with smooth scrolling and liquid glass.
 
-**v0.1.3** · **[Download](https://github.com/mooneverun/MoonLyrics/releases/latest)** · [Release notes](https://github.com/mooneverun/MoonLyrics/releases) · [Report an issue](https://github.com/mooneverun/MoonLyrics/issues)
+**v0.2.0** · **[Download](https://github.com/mooneverun/MoonLyrics/releases/latest)** · [Release notes](https://github.com/mooneverun/MoonLyrics/releases) · [Report an issue](https://github.com/mooneverun/MoonLyrics/issues)
 
 ## Features
 
 - Follows the current song and playback position in Apple Music.
 - Choose and order three active lyric sources from Kugou, LRCLIB, NetEase Cloud Music and QQ Music. Unselected sources remain in reserve. No extra login or API key.
-- Handles regional track names and Chinese, English and Korean artist aliases; displays Chinese lyrics in Simplified Chinese.
-- Smooth scrolling, faded context lines and horizontal scrolling for long lyrics. Includes font selection, bundled Noto Sans SC Black and timing adjustment.
+- Matches regional track titles across nine Apple Music storefronts (`cn`, `hk`, `tw`, `jp`, `kr`, `us`, `gb`, `sg`, `tr`) and recognizes Chinese, English, Japanese and Korean artist aliases. Chinese lyrics are displayed in Simplified Chinese.
+- **Choose lyrics** to review automatic match candidates, search by your own keywords, or import local `.lrc`, `.yrc` and `.krc` files.
+- Vertical scrolling, horizontal panning and word-by-word highlighting support 60 or 120 FPS, with slower refresh while idle.
+- Adjust lyric font size from 16 to 48 px, choose a font and fine-tune timing. Noto Sans SC Black is bundled. Enhanced LRC, NetEase YRC and Kugou KRC use word-by-word highlighting when timing is available and fall back to line-by-line display otherwise.
 - Previous, play/pause and next controls appear on hover, sharing the lyric bar's glass surface.
 - Saves matched lyrics locally for repeat playback, with a cache-clearing option.
 - Adjustable lyric bar size, with Day, Night or Follow system appearance shared by the lyrics and Settings. Follow system uses the Windows app theme; Settings stop sampling the desktop while hidden.
-- Drag the lyric bar, use six position shortcuts, and right-click it to open Settings.
-- English, 简体中文, 繁體中文, 日本語 and 한국어 interfaces; up to 120 FPS, with adaptive idle refresh and reuse of unchanged frames.
+- Drag the lyric bar or use one of six position shortcuts. MoonLyrics remembers its position on restart and keeps the bar on screen if your monitor layout changes.
+- Right-click the lyric bar or launch MoonLyrics again to reopen Settings in the running instance.
+- Desktop capture runs and fingerprints frames on a worker thread so unchanged frames can be reused. Windows Magnification is the primary capture backend, with automatic fallback to Windows Graphics Capture (WGC) on supported systems.
+- English, 简体中文, 繁體中文, 日本語 and 한국어 interfaces.
 
 ## Getting started
 
@@ -26,13 +30,13 @@ Floating desktop lyrics for Apple Music on Windows, with smooth scrolling and li
 
 Requires 64-bit Windows 10 (2004+) or Windows 11 and OpenGL 3.3 support. Tested on Windows 11; Windows 10 has not been tested on a physical device. A macOS version is not available yet. The FPS setting is an upper limit, not a guaranteed frame rate.
 
-The single-file EXE reuses extracted dependencies for the same version and payload. It stores the cache in AppData, the system temporary folder, or `MoonLyrics-data\runtime\` beside the EXE, whichever is writable. It cleans up old caches when they are idle. Only the EXE needs to be copied to another computer.
+The single-file EXE caches its extracted runtime by version and payload hash for faster repeat launches. It tries AppData first, then the system temporary folder, then `MoonLyrics-data\runtime\` beside the EXE. It automatically clears unused runtimes from previous builds. Only the EXE needs to be copied to another computer.
 
 ## Notes
 
 - Initial lyric searches require an internet connection; cached matches can be read locally. Coverage and timing depend on third-party sources. MoonLyrics does not use Apple Music's subscription lyrics.
 - Desktop images are processed locally and are never saved or uploaded. Lyric searches send song metadata to catalog and lyric services.
-- Settings and logs: `%LOCALAPPDATA%\MoonLyrics\`. Lyrics: its `cache\lyrics\` subfolder, with automatic expiry and cleanup.
+- Settings and rotating logs are stored in `%LOCALAPPDATA%\MoonLyrics\`. Rapid settings changes are saved together with an atomic file replacement. The `cache\lyrics\` subfolder has automatic expiry and cleanup.
 - If that data folder is not writable, a `MoonLyrics-data` folder beside the EXE stores the portable profile. Later launches continue using that profile.
 
 <details>
@@ -49,6 +53,10 @@ python -m venv .venv
 
 Output: `dist\MoonLyrics.exe`. The application version is recorded in [VERSION](VERSION).
 For a portable folder that requires no temporary extraction at startup, add `-Portable` to the build command. Output: `dist\MoonLyrics\`.
+
+Use `-WorkRoot "$env:TEMP\moonlyrics-release"` to put both `build\` and `dist\` outside the project.
+
+The lyric finder currently sends `MoonLyrics/0.1` in its HTTP User-Agent. It can use `MoonLyrics/{__version__}` to track the application version. Check any request-header tests before changing it. [Lyric finder source](moonlyrics/lyrics/finder.py)
 
 </details>
 

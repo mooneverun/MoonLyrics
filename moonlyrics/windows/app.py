@@ -75,9 +75,16 @@ def main():
     instance = None
     try:
         if not (args.self_test or args.media_probe or args.lyrics_probe):
-            instance = SingleInstance(windows.APP_DIR)
-            if not instance.start():
-                return 0
+            try:
+                instance = SingleInstance(windows.APP_DIR)
+                if not instance.start():
+                    return 0
+            except OSError:
+                windows.LOG.exception("Single-instance startup failed")
+                language = load_settings()["language"]
+                QMessageBox.critical(None, translate(language, "MoonLyrics 无法启动"),
+                                     translate(language, "无法与 MoonLyrics 建立本地通信，请重试。"))
+                return 1
         configure_logging(windows.APP_DIR)
         windows.LOG.info("Starting MoonLyrics; frozen=%s", getattr(sys, "frozen", False))
         return run(app, args, instance)
@@ -92,6 +99,15 @@ def main():
             instance.close()
 
 
+def load_settings():
+    for directory in dict.fromkeys((windows.APP_DIR, windows.PREFERRED_APP_DIR, windows.LEGACY_DIR)):
+        try:
+            return normalized(json.loads((directory / "settings.json").read_text(encoding="utf-8")))
+        except (OSError, ValueError, TypeError):
+            continue
+    return dict(DEFAULTS)
+
+
 def run(app, args, instance):
     if windows.load_bundled_font() < 0:
         windows.LOG.warning("Bundled Noto Sans SC Black unavailable; using installed/system fonts")
@@ -104,14 +120,7 @@ def run(app, args, instance):
         return windows.media_probe(app, args.report)
     if args.lyrics_probe:
         return windows.lyrics_probe(args.lyrics_probe, args.report, args.lyrics_album, windows.APP_DIR / "cache" / "lyrics")
-    settings = dict(DEFAULTS)
-    if not args.self_test:
-        for directory in dict.fromkeys((windows.APP_DIR, windows.PREFERRED_APP_DIR, windows.LEGACY_DIR)):
-            try:
-                settings = normalized(json.loads((directory / "settings.json").read_text(encoding="utf-8")))
-                break
-            except (OSError, ValueError, TypeError):
-                continue
+    settings = dict(DEFAULTS) if args.self_test else load_settings()
     try:
         control = windows.Controls(settings, save=not args.self_test, media=not args.self_test)
         if args.self_test:
