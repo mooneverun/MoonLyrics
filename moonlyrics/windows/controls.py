@@ -1,0 +1,468 @@
+"""Settings controls, media transport, and playback synchronization."""
+
+import json
+
+from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
+from PyQt6.QtGui import QAction
+from PyQt6.QtWidgets import QApplication, QToolTip, QWidget
+
+from .. import windows
+from ..i18n import TEXTS, translate, translate_message
+from ..playback import LyricClock, PlaybackSnapshot, STATUS_LABELS, format_time
+from ..settings_content import POSITION_LABELS, SHORT_MODES
+from ..settings_icons import settings_icon
+from ..settings_ui import SettingsWindow, media_icon
+from ..styles import APPEARANCE_MODES, DEFAULTS, LIMITS, LYRIC_SOURCES, PRESETS, lyric_offset_seconds
+
+
+class Controls(SettingsWindow):
+    def __init__(self, settings, save=True, media=True):
+        super().__init__()
+        self.settings, self.save_enabled = settings, save
+        self.setWindowTitle("MoonLyrics · 月光歌词设置")
+        self.glass = windows.GlassWindow(settings)
+        self.glass.failed.connect(self.failed)
+        self.glass.capture_status_changed.connect(self.capture_status_changed)
+        self.glass.media_command.connect(self.send_media_command)
+        self.glass.view.tone_changed.connect(self.render_media_controls)
+        self.media_command_busy = False
+        self.error = None
+        self.usage = windows.Usage()
+        self.samples = []
+        self.sliders = {}
+        self.playback = PlaybackSnapshot()
+        self.lyric_clock = LyricClock()
+        self.media_reader = None
+        self.lyrics_worker = None
+        self.lyric_request = 0
+        self.lyric_key = None
+        self.lyric_duration = 0.
+        self.lyric_debounce = QTimer(self)
+        self.lyric_debounce.setSingleShot(True)
+        self.lyric_debounce.timeout.connect(self.request_lyrics)
+        self.closing = False
+        self.last_frames, self.last_sample_time = 0, windows.time.perf_counter()
+        self.lyrics_message = "播放歌曲后自动匹配同步歌词"
+        self.runtime_message = "拖动后方的网页或播放视频，可检验真实背景取样。"
+        windows.build_settings(self, settings, media)
+        self.sample_timer = QTimer(self)
+        self.sample_timer.timeout.connect(lambda: self.sample(render=self.isVisible()))
+        self.sample_timer.start(1000)
+        screen = QApplication.primaryScreen().availableGeometry()
+        self.glass.move(screen.center().x() - settings["width"] // 2, screen.top() + 160)
+        self.resize(min(624, screen.width() - 60), min(992, screen.height() - 80))
+        self.move(screen.left() + 40, max(screen.top() + 20, screen.bottom() - self.height() - 30))
+        self.glass.settings_requested.connect(self.restore_settings)
+        self.media_timer = QTimer(self); self.media_timer.timeout.connect(self.advance_display)
+        self.media_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.next_settings_refresh = 0.
+        self.attach_glass(windows.GlassView, settings, self.glass.capture)
+        self.glass.view.tone_changed.connect(self.sync_appearance)
+        self.sync_appearance()
+        self.prepare_translations()
+        self.retranslate_ui()
+        if media:
+            self.lyrics_worker = windows.LyricsWorker(self, cache_dir=windows.APP_DIR / "cache" / "lyrics")
+            self.lyrics_worker.result_ready.connect(self.accept_lyrics)
+            self.lyrics_worker.cache_cleared.connect(self.cache_cleared)
+            self.lyrics_worker.start()
+            self.media_reader = windows.AppleMusicReader(self)
+            self.media_reader.snapshot_changed.connect(self.set_playback)
+            self.media_reader.command_finished.connect(self.media_command_finished)
+            self.media_reader.start()
+
+    def ui_text(self, text, **values):
+        return translate(self.settings["language"], text, **values)
+
+    def prepare_translations(self):
+        # Bind only static UI text; never translate song titles or replace live status with initial text.
+        dynamic = (self.track_title, self.track_details, self.media_status, self.lyrics_status,
+                   self.lyric_timing, self.stats, self.timing, self.hardware, self.status, self.pause, self.cache_status,
+                   self.material_description,self.appearance_caption,self.reserve_source,self.position_label,self.runtime_summary)
+        self.text_bindings = []
+        objects = [self, self.glass] + self.findChildren(QWidget) + self.findChildren(QAction)
+        for obj in objects:
+            for getter, setter in (("text", "setText"), ("toolTip", "setToolTip"),
+                                   ("accessibleName", "setAccessibleName"), ("windowTitle", "setWindowTitle")):
+                if obj in dynamic and getter == "text":
+                    continue
+                read, write = getattr(obj, getter, None), getattr(obj, setter, None)
+                if callable(read) and callable(write) and read() in TEXTS:
+                    self.text_bindings.append((write, read()))
+
+    def language_changed(self):
+        self.settings["language"] = self.language.currentData()
+        self.retranslate_ui()
+
+    def font_changed(self, font):
+        self.settings["lyric_font"] = font.family()
+        self.glass.view.lyric_image_key = None
+        self.glass.view.update()
+
+    def appearance_changed(self):
+        self.settings["appearance_mode"] = self.appearance.currentData()
+        for mode, button in self.appearance_buttons.items():
+            button.setChecked(mode == self.settings["appearance_mode"])
+        self.glass.view.update_appearance()
+        self.sync_appearance()
+
+    def sync_appearance(self):
+        if self.settings_backdrop:
+            self.settings_backdrop.view.set_night(self.glass.view.night)
+        if self.night != self.glass.view.night or not self.styleSheet():
+            self.apply_appearance(self.glass.view.night)
+        if hasattr(self,'appearance_caption'):
+            mode='夜间' if self.night else '日间'
+            text='系统当前为{mode}' if self.settings['appearance_mode']=='system' else '歌词条与设置面板使用{mode}外观'
+            self.appearance_caption.setText(self.ui_text(text,mode=self.ui_text(mode)))
+            self.update_ui_icons()
+
+    def retranslate_ui(self):
+        for setter, source in self.text_bindings:
+            setter(self.ui_text(source))
+        self.material_description.setText(self.ui_text(PRESETS["rich"]["description"]))
+        for mode, button in self.appearance_buttons.items():
+            button.setText(self.ui_text(SHORT_MODES[mode]))
+        group=self.appearance_buttons['day'].parentWidget()
+        group.setFixedWidth(max(252,sum(button.sizeHint().width() for button in self.appearance_buttons.values())+16))
+        choices = [(self.storefront, dict(tr="土耳其", cn="中国大陆", hk="香港", tw="台湾", us="美国")),
+                   (self.appearance, APPEARANCE_MODES)]
+        choices += [(choice, LYRIC_SOURCES) for choice in self.source_choices]
+        for combo, labels in choices:
+            blocked = combo.blockSignals(True)
+            for index in range(combo.count()):
+                key = combo.itemData(index)
+                combo.setItemText(index, self.ui_text(labels[key]))
+            combo.blockSignals(blocked)
+        for position, choice in enumerate(self.source_choices):
+            choice.setAccessibleName(self.ui_text("第 {position} 优先歌词源", position=position + 1))
+        self.version_label.setText(windows.__version__)
+        self.version_label.setToolTip(self.ui_text("版本：{version}",version=windows.__version__))
+        self.update_reserve_source()
+        self.sync_appearance()
+        self.cache_status.setText(self.ui_text(getattr(self, "cache_message", "成功匹配的歌词会自动缓存，下次播放直接读取。")))
+        self.lyric_timing.setText(self.offset_label())
+        self.set_lyrics_status(self.lyrics_message)
+        document = self.glass.view.lyrics
+        if document is not None:
+            self.lyrics_status.setToolTip(f"{document.title} — {document.artist} · {self.ui_text(document.source)}")
+        self.render_runtime_status()
+        self.pause.setText(self.ui_text("重试刷新" if self.error else "继续刷新" if self.glass.paused else "暂停刷新"))
+        self.update_track_labels()
+        self.update_playback_display()
+        self.render_stats()
+        self.render_media_controls()
+
+    def render_media_controls(self):
+        if self.glass.media_dark != self.glass.view.dark_text:
+            self.glass.media_dark = self.glass.view.dark_text
+            self.glass.media_icons = {name: media_icon(name, self.glass.media_dark)
+                                      for name in ("previous", "play", "pause", "next")}
+        playing = self.playback.status == "playing"
+        for action, button in self.glass.media_buttons.items():
+            label = {"previous": "上一曲", "toggle": "暂停" if playing else "播放", "next": "下一曲"}[action]
+            button.setAccessibleName(self.ui_text(label)); button.setToolTip(self.ui_text(label))
+            button.setEnabled(bool(self.media_reader) and not self.closing and not self.media_command_busy
+                              and action in self.playback.controls)
+            button.setIcon(self.glass.media_icons[("pause" if playing else "play") if action == "toggle" else action])
+            if hasattr(self, "settings_media_buttons"):
+                other = self.settings_media_buttons[action]
+                other.setAccessibleName(button.accessibleName()); other.setToolTip(button.toolTip())
+                other.setEnabled(button.isEnabled())
+                name=("pause" if playing else "play") if action=="toggle" else ("skip-back" if action=="previous" else "skip-forward")
+                other.setIcon(settings_icon(name,'#1d1d1f' if self.glass.view.dark_text else '#f5f5f7'))
+
+    def send_media_command(self, action):
+        if self.closing or self.media_command_busy or action not in self.playback.controls:
+            return
+        if self.media_reader and self.media_reader.request_command(action):
+            self.media_command_busy = True
+            self.render_media_controls()
+        else:
+            self.media_command_finished(action, "播放控制暂不可用，请稍后重试")
+
+    def media_command_finished(self, action, message):
+        if self.closing:
+            return
+        self.media_command_busy = False
+        self.runtime_message = message or "播放控制已发送"
+        self.render_runtime_status()
+        self.render_media_controls()
+        if message and self.glass.isVisible():
+            QToolTip.showText(self.glass.mapToGlobal(QPoint(self.glass.width() // 2, self.glass.height() + 8)),
+                              self.ui_text(message), self.glass)
+
+    def update_track_labels(self):
+        self.track_title.setText(self.playback.title or self.ui_text("等待 Apple Music"))
+        self.track_details.setText(" · ".join(value for value in (self.playback.artist, self.playback.album) if value)
+                                   or self.ui_text("打开 Apple Music 并播放一首歌曲"))
+        self.track_title.setToolTip(self.track_title.text());self.track_details.setToolTip(self.track_details.text())
+
+    def set_lyrics_status(self, message):
+        self.lyrics_message = message
+        self.lyrics_status.setText(translate_message(self.settings["language"], message))
+        self.lyrics_status.setToolTip(self.lyrics_status.text())
+
+    def clear_cache(self):
+        if self.lyrics_worker is None:
+            return
+        self.lyric_debounce.stop()
+        self.lyric_request += 1
+        self.clear_lyrics_cache.setEnabled(False)
+        self.cache_message = "正在清空歌词缓存…"
+        self.cache_status.setText(self.ui_text(self.cache_message))
+        self.lyrics_worker.clear_cache()
+
+    def cache_cleared(self, success):
+        if self.closing:
+            return
+        self.clear_lyrics_cache.setEnabled(True)
+        self.cache_message = "歌词缓存已清空" if success else "缓存暂时无法清空，请稍后重试"
+        self.cache_status.setText(self.ui_text(self.cache_message))
+        if self.glass.view.lyrics is None:
+            self.set_lyrics_status("可点击重新匹配获取当前歌曲的歌词")
+
+    def render_runtime_status(self):
+        message = translate_message(self.settings["language"], self.error or self.runtime_message)
+        self.status.setText(self.ui_text("已停止刷新：{message}", message=message) if self.error else message)
+
+    def place_lyrics(self, position):
+        screen = QApplication.screenAt(self.glass.frameGeometry().center()) or self.glass.screen()
+        bounds = screen.availableGeometry()
+        space_x, space_y = max(0, bounds.width() - self.glass.width()), max(0, bounds.height() - self.glass.height())
+        margin_x, margin_y = min(24, space_x // 2), min(24, space_y // 2)
+        x = (margin_x, space_x // 2, space_x - margin_x)[position % 3]
+        y = (margin_y, space_y - margin_y)[position // 3]
+        self.glass.move(bounds.left() + x, bounds.top() + y)
+        self.glass.ensure_topmost(force=True)
+        for slot,button in enumerate(self.position_buttons):button.setChecked(slot==position)
+        self.position_label.setText(self.ui_text('屏幕{position}',position=self.ui_text(POSITION_LABELS[position])))
+        self.update_ui_icons()
+
+    def minimize_settings(self):
+        if not self.closing:
+            self.hide()
+
+    def finish_minimize(self):
+        # A queued minimize must not hide Settings after a restore request.
+        if not self.closing and self.isMinimized():
+            self.hide()
+
+    def restore_settings(self):
+        if not self.closing:
+            self.showNormal(); self.raise_(); self.activateWindow()
+            self.update_playback_display()
+            self.render_stats()
+            self.glass.ensure_topmost(force=True)
+
+    def changeEvent(self, event):
+        super().changeEvent(event)
+        if (event.type() == QEvent.Type.WindowStateChange and self.isMinimized()
+                and hasattr(self, "glass")):
+            QTimer.singleShot(0, self.finish_minimize)
+
+    def set_playback(self, snapshot):
+        if self.closing:
+            return
+        if snapshot.status == "playing" and self.playback.status != "playing":
+            self.glass.ensure_topmost(force=True)
+            if self.glass.retry_delay:
+                self.glass.refresh()
+        self.playback = snapshot
+        was_active = self.glass.playback_active
+        self.glass.playback_active = snapshot.status == "playing"
+        self.glass.update_refresh_schedule(wake=self.glass.playback_active and not was_active)
+        self.update_animation_schedule()
+        self.render_media_controls()
+        self.lyric_clock.update(snapshot)
+        self.update_track_labels()
+        self.media_status.setToolTip(snapshot.message)
+        if (self.matching_key(snapshot) != self.lyric_key
+                or snapshot.duration > 0 and abs(snapshot.duration - self.lyric_duration) > 1.):
+            self.request_lyrics(defer=True)
+        self.update_playback_display(update_settings=self.isVisible())
+
+    def storefront_changed(self):
+        self.settings["storefront"] = self.storefront.currentData()
+        self.request_lyrics(force=True)
+
+    def source_order_changed(self, position):
+        order = list(self.settings["lyric_source_order"])
+        selected = self.source_choices[position].currentData()
+        if selected in order:
+            previous = order.index(selected)
+            order[previous], order[position] = order[position], selected
+        else:
+            order[position] = selected
+        self.settings["lyric_source_order"] = tuple(order)
+        for choice, source in zip(self.source_choices, order):
+            blocked = choice.blockSignals(True)
+            choice.setCurrentIndex(choice.findData(source))
+            choice.blockSignals(blocked)
+        self.update_reserve_source()
+        self.request_lyrics(force=True)
+
+    def update_reserve_source(self):
+        reserved=[name for key,name in LYRIC_SOURCES.items() if key not in self.settings['lyric_source_order']]
+        self.reserve_source.setText(self.ui_text('{source} 备用',source=' / '.join(self.ui_text(name) for name in reserved)))
+
+    def matching_key(self, snapshot):
+        text = lambda value: " ".join(value.split()).casefold()
+        identity = (snapshot.source, text(snapshot.title), text(snapshot.artist), text(snapshot.album), self.settings["storefront"])
+        duration = snapshot.duration
+        if duration <= 0 and self.lyric_key and self.lyric_key[:5] == identity:
+            duration = self.lyric_duration
+        ready = bool(snapshot.title and snapshot.artist and duration > 0 and snapshot.status != "changing")
+        return (*identity, ready)
+
+    def request_lyrics(self, force=False, defer=False):
+        if self.closing:
+            return
+        self.lyric_debounce.stop()
+        snapshot = self.playback
+        self.lyric_key = self.matching_key(snapshot)
+        self.lyric_duration = snapshot.duration if snapshot.duration > 0 else (self.lyric_duration if self.lyric_key[-1] else 0.)
+        self.lyric_request += 1
+        self.glass.view.set_lyrics(None)
+        valid = self.lyric_key[-1]
+        self.retry_lyrics.setEnabled(valid and self.lyrics_worker is not None)
+        self.lyrics_status.setToolTip("")
+        self.set_lyrics_status(("等待歌曲信息稳定…" if defer else "正在匹配歌词…") if valid else "等待完整的歌曲信息")
+        track = windows.Track(snapshot.title, snapshot.artist, snapshot.album, self.lyric_duration) if valid else None
+        if self.lyrics_worker is not None:
+            self.lyrics_worker.request(self.lyric_request, None if defer else track, self.settings["storefront"], force,
+                                       self.settings["lyric_source_order"])
+        if defer and valid:
+            self.lyric_debounce.start(600)
+
+    def accept_lyrics(self, request_id, document, message):
+        if self.closing or request_id != self.lyric_request:
+            return
+        self.set_lyrics_status(message)
+        self.glass.view.set_lyrics(document, self.lyric_clock.position_at() + lyric_offset_seconds(self.settings))
+        if document is not None:
+            self.lyrics_status.setToolTip(f"{document.title} — {document.artist} · {self.ui_text(document.source)}")
+        self.update_playback_display()
+
+    def offset_label(self):
+        offset = (self.settings["lyric_offset_ms"] - DEFAULTS["lyric_offset_ms"]) / 1000
+        return self.ui_text("提前 {seconds:.1f} 秒" if offset > 0 else "延后 {seconds:.1f} 秒", seconds=abs(offset)) if offset else self.ui_text("标准")
+
+    def change_lyric_offset(self, delta):
+        lo, hi = LIMITS["lyric_offset_ms"]
+        self.settings["lyric_offset_ms"] = max(lo, min(hi, self.settings["lyric_offset_ms"] + delta))
+        self.lyric_timing.setText(self.offset_label())
+        self.update_playback_display()
+
+    def update_animation_schedule(self):
+        if self.playback.status != "playing":
+            self.media_timer.stop()
+            return
+        interval = max(33, round(1000/self.settings["fps"]))
+        if not self.media_timer.isActive() or self.media_timer.interval() != interval:
+            self.media_timer.start(interval)
+
+    def advance_display(self):
+        now = windows.time.monotonic()
+        update_settings = self.isVisible() and now >= self.next_settings_refresh
+        if update_settings:
+            self.next_settings_refresh = now+.1
+        self.update_playback_display(update_settings=update_settings)
+
+    def update_playback_display(self, *, update_settings=True):
+        snapshot = self.playback
+        offset = lyric_offset_seconds(self.settings)
+        self.glass.view.set_lyric_time(self.lyric_clock.position_at() + offset,
+                                      snapshot.duration + offset if snapshot.duration > 0 else None)
+        if not update_settings and self.glass.view.lyrics is not None:
+            return
+        position = snapshot.position_at()
+        state = self.ui_text(STATUS_LABELS.get(snapshot.status, "等待播放"))
+        timing = format_time(position) + " / " + (format_time(snapshot.duration) if snapshot.duration else "--:--")
+        if update_settings:
+            self.media_status.setText(state); self.media_time.setText(timing)
+            self.media_progress.setValue(round(position / snapshot.duration * 1000) if snapshot.duration else 0)
+        primary = " — ".join(value for value in (snapshot.title, snapshot.artist) if value) or state
+        secondary = timing + " · " + self.lyrics_status.text() if snapshot.title else self.ui_text("播放音乐后显示歌曲与进度")
+        if (primary, secondary) != (self.glass.view.primary_text, self.glass.view.secondary_text):
+            self.glass.view.primary_text, self.glass.view.secondary_text = primary, secondary
+            self.glass.view.update()
+
+    def fps_changed(self):
+        self.settings["fps"] = self.fps.currentData()
+        self.glass.update_refresh_schedule(wake=True)
+        self.update_animation_schedule()
+
+    def toggle_pause(self):
+        self.glass.paused = not self.glass.paused
+        if self.glass.paused:
+            self.glass.timer.stop()
+        else:
+            if self.error:
+                self.capture_status_changed(bool(self.glass.retry_delay))
+            self.glass.protect()
+        self.pause.setText(self.ui_text("重试刷新" if self.error else "继续刷新" if self.glass.paused else "暂停刷新"))
+
+    def capture_status_changed(self, retrying):
+        self.error = None
+        self.runtime_message = "桌面取样暂时不可用，正在自动恢复…" if retrying else "桌面取样已恢复。"
+        self.render_runtime_status()
+        self.status.setObjectName("secondary")
+        self.status.style().unpolish(self.status); self.status.style().polish(self.status)
+
+    def failed(self, message):
+        self.error = message
+        self.render_runtime_status()
+        self.status.setObjectName("errorStatus")
+        self.status.style().unpolish(self.status); self.status.style().polish(self.status)
+        self.pause.setText(self.ui_text("重试刷新"))
+
+    def sample(self, *, render=True):
+        self.glass.ensure_topmost()
+        self.glass.view.update_appearance()
+        self.sync_appearance()
+        cpu, memory = self.usage.read()
+        now = windows.time.perf_counter(); view = self.glass.view
+        fps = (view.frames - self.last_frames) / max(.01, now - self.last_sample_time)
+        self.last_frames, self.last_sample_time = view.frames, now
+        sample = dict(cpu=cpu, memory_mb=memory, fps=fps, capture_ms=view.capture_ms, gpu_ms=view.gpu_ms)
+        self.samples.append(sample)
+        self.samples = self.samples[-120:]
+        if render:
+            self.render_stats()
+
+    def render_stats(self):
+        view = self.glass.view
+        if not self.samples:
+            self.stats.setText(self.ui_text("正在测量 CPU、内存与实际帧率…"))
+            self.hardware.setText(self.ui_text("正在识别显卡…"))
+            return
+        sample = self.samples[-1]
+        self.runtime_summary.setText('CPU {cpu:.1f}% · {memory_mb:.0f} MB · {fps:.0f} FPS'.format(**sample))
+        self.stats.setText(self.ui_text("CPU  {cpu:.2f}%     内存  {memory_mb:.1f} MB     实际帧率  {fps:.1f} FPS", **sample))
+        gpu = "—" if view.gpu_ms is None else f"{view.gpu_ms:.2f} ms"
+        self.timing.setText(self.ui_text("桌面取样  {capture_ms:.2f} ms / 帧     GPU 材质绘制  {gpu}", capture_ms=view.capture_ms, gpu=gpu))
+        self.hardware.setText(self.ui_text("显卡：{renderer}", renderer=self.ui_text(view.renderer)))
+
+    def closeEvent(self, event):
+        self.closing = True
+        self.render_media_controls()
+        self.lyric_debounce.stop()
+        readers = [reader for reader in (self.media_reader, self.lyrics_worker) if reader is not None]
+        for reader in readers:
+            reader.stop()
+        if any(not reader.wait(100) for reader in readers):
+            self.set_lyrics_status("正在结束后台请求…")
+            event.ignore(); QTimer.singleShot(100, self.close)
+            return
+        self.media_timer.stop()
+        self.sample_timer.stop()
+        self.glass.close()
+        if self.save_enabled:
+            try:
+                windows.APP_DIR.mkdir(parents=True, exist_ok=True)
+                (windows.APP_DIR / "settings.json").write_text(json.dumps(self.settings), encoding="utf-8")
+            except OSError:
+                windows.LOG.exception("Settings save failed")
+        super().closeEvent(event)
+        QApplication.instance().quit()

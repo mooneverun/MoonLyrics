@@ -1,0 +1,70 @@
+"""Data passed between playback, matching, and lyric storage."""
+
+from bisect import bisect_right
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class Track:
+    title: str
+    artist: str
+    album: str = ""
+    duration: float = 0.
+    title_aliases: tuple = ()
+
+
+@dataclass(frozen=True)
+class MatchEvidence:
+    title: bool
+    fragment: bool
+    album: bool
+    gap: float
+    conflict: bool
+
+
+@dataclass
+class LyricCandidate:
+    provider: str
+    identifier: object
+    track: Track
+    records: tuple
+    payload: dict
+    proof: str = ""
+
+
+@dataclass(frozen=True)
+class LyricLine:
+    time: float
+    text: str
+
+
+@dataclass(frozen=True)
+class Lyrics:
+    lines: tuple
+    source: str = ""
+    title: str = ""
+    artist: str = ""
+
+    def index_at(self, position):
+        return bisect_right(self.lines, position, key=lambda line: line.time) - 1
+
+    def scroll_at(self, position):
+        """Ease into the next line before its cue, arriving exactly on time."""
+        index = self.index_at(position)
+        if index >= len(self.lines) - 1:
+            return float(index)
+        cue = self.lines[index + 1].time
+        span = min(.65, (cue - self.lines[index].time) * .6) if index >= 0 else .65
+        if span <= 0:
+            return float(index)
+        fraction = max(0., min(1., (position - cue + span) / span))
+        eased = fraction ** 3 * (10 + fraction * (-15 + 6 * fraction))
+        return index + eased
+
+
+class SearchCancelled(Exception):
+    pass
+
+
+class StageExpired(Exception):
+    pass
