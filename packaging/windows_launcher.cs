@@ -1,5 +1,4 @@
-// Single-file distribution: choose a writable, private extraction directory
-// before starting the existing PyInstaller one-folder application.
+// Single-file distribution: unpack the payload into a private, reusable cache.
 // Uses .NET Framework 4.x, included in supported Windows 10/11 versions.
 using System;
 using System.Collections.Generic;
@@ -16,37 +15,26 @@ using System.Windows.Forms;
 internal static class MoonLyricsLauncher
 {
     private static string applicationDirectory;
+    private const string CachePrefix = "cache-";
+    private const string CacheKey = MoonLyricsBuildInfo.CacheKey;
+    private const string ReadyFile = ".ready";
+    private const string ExtractionLock = ".extracting";
 
     [STAThread]
     private static int Main(string[] arguments)
     {
-        string extraction = null;
-        string extractionRoot = null;
+        string runtime = null;
+        FileStream lease = null;
         try
         {
             applicationDirectory = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location);
             var failures = new List<string>();
             foreach (string root in CandidateRoots())
             {
-                string candidate = null;
                 try
                 {
-                    Directory.CreateDirectory(root);
-                    candidate = Path.Combine(root, "run-" + Guid.NewGuid().ToString("N"));
-                    var security = new DirectorySecurity();
-                    security.SetAccessRuleProtection(true, false);
-                    var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
-                    security.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User,
-                        FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-                    security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
-                        FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
-                    Directory.CreateDirectory(candidate, security);
-                    string probe = Path.Combine(candidate, ".write-check");
-                    using (var file = new FileStream(probe, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                        file.WriteByte(0);
-                    File.Delete(probe);
-                    extraction = candidate;
-                    extractionRoot = root;
+                    lease = PrepareRuntime(root, out runtime);
+                    CleanupStale(root);
                     break;
                 }
                 catch (Exception error)
@@ -54,23 +42,17 @@ internal static class MoonLyricsLauncher
                     if (!(error is IOException || error is UnauthorizedAccessException || error is System.Security.SecurityException))
                         throw;
                     failures.Add(root + ": " + error.Message);
-                    Cleanup(root, candidate);
                 }
             }
-            if (extraction == null)
+            if (lease == null)
                 throw new IOException("No writable application folder was found.\r\n" + string.Join("\r\n", failures));
 
-            ExtractPayload(extraction);
-            string executable = Path.Combine(extraction, "MoonLyrics.exe");
-            if (!File.Exists(executable) || !File.Exists(Path.Combine(extraction, "_internal", "VERSION")))
-                throw new InvalidDataException("The bundled application is incomplete.");
-
-            var start = new ProcessStartInfo(executable);
+            var start = new ProcessStartInfo(Path.Combine(runtime, "MoonLyrics.exe"));
             start.UseShellExecute = false;
             start.CreateNoWindow = true;
             start.WorkingDirectory = applicationDirectory;
             start.Arguments = JoinArguments(arguments);
-            // Keep settings outside the disposable payload if AppData is not writable.
+            // Keep settings beside the outer EXE if AppData is not writable.
             start.EnvironmentVariables["MOONLYRICS_LAUNCHER_DIRECTORY"] = applicationDirectory;
             using (var child = Process.Start(start))
             {
@@ -92,8 +74,86 @@ internal static class MoonLyricsLauncher
         }
         finally
         {
-            Cleanup(extractionRoot, extraction);
+            if (lease != null) lease.Dispose();
         }
+    }
+
+    private static FileStream PrepareRuntime(string root, out string runtime)
+    {
+        runtime = Path.Combine(root, CachePrefix + CacheKey);
+        using (var mutex = CacheMutex(CacheKey))
+        {
+            EnterMutex(mutex, Timeout.Infinite);
+            try
+            {
+                Directory.CreateDirectory(root);
+                if (Directory.Exists(runtime))
+                {
+                    if (IsReparsePoint(runtime))
+                        throw new IOException("The application cache is a reparse point.");
+                    string ready = Path.Combine(runtime, ReadyFile);
+                    if (HasApplication(runtime) && File.Exists(ready) && File.ReadAllText(ready) == CacheKey)
+                        return OpenLease(runtime);
+                    DeleteUnusedCache(runtime);
+                }
+
+                string staging = Path.Combine(root, "staging-" + Guid.NewGuid().ToString("N"));
+                try
+                {
+                    CreatePrivateDirectory(staging);
+                    string extractionLock = Path.Combine(staging, ExtractionLock);
+                    using (new FileStream(extractionLock, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    {
+                        ExtractPayload(staging);
+                        if (!HasApplication(staging))
+                            throw new InvalidDataException("The bundled application is incomplete.");
+                        File.WriteAllText(Path.Combine(staging, ReadyFile), CacheKey);
+                        // Refresh the grace period before releasing the extraction lock.
+                        Directory.SetLastWriteTimeUtc(staging, DateTime.UtcNow);
+                    }
+                    File.Delete(extractionLock);
+                    Directory.Move(staging, runtime);
+                    return OpenLease(runtime);
+                }
+                finally { TryDelete(staging); }
+            }
+            finally { mutex.ReleaseMutex(); }
+        }
+    }
+
+    private static void CreatePrivateDirectory(string directory)
+    {
+        var security = new DirectorySecurity();
+        security.SetAccessRuleProtection(true, false);
+        var inheritance = InheritanceFlags.ContainerInherit | InheritanceFlags.ObjectInherit;
+        security.AddAccessRule(new FileSystemAccessRule(WindowsIdentity.GetCurrent().User,
+            FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+        security.AddAccessRule(new FileSystemAccessRule(new SecurityIdentifier(WellKnownSidType.LocalSystemSid, null),
+            FileSystemRights.FullControl, inheritance, PropagationFlags.None, AccessControlType.Allow));
+        Directory.CreateDirectory(directory, security);
+    }
+
+    private static bool HasApplication(string directory)
+    {
+        return File.Exists(Path.Combine(directory, "MoonLyrics.exe"))
+            && File.Exists(Path.Combine(directory, "_internal", "VERSION"));
+    }
+
+    private static Mutex CacheMutex(string key)
+    {
+        return new Mutex(false, @"Local\MoonLyrics-Cache-" + key);
+    }
+
+    private static bool EnterMutex(Mutex mutex, int timeout)
+    {
+        try { return mutex.WaitOne(timeout); }
+        catch (AbandonedMutexException) { return true; }
+    }
+
+    private static FileStream OpenLease(string directory)
+    {
+        // A shared sentinel handle protects the entire runtime while the child runs.
+        return new FileStream(Path.Combine(directory, ReadyFile), FileMode.Open, FileAccess.Read, FileShare.Read);
     }
 
     private static IEnumerable<string> CandidateRoots()
@@ -169,23 +229,81 @@ internal static class MoonLyricsLauncher
         return command.ToString();
     }
 
-    private static void Cleanup(string root, string directory)
+    private static bool IsReparsePoint(string directory)
     {
-        if (string.IsNullOrEmpty(root) || string.IsNullOrEmpty(directory)) return;
-        string full = Path.GetFullPath(directory);
-        string prefix = Path.GetFullPath(root).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
-        // Only remove the unique directory created by this launcher invocation.
-        if (!full.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
-            !Path.GetFileName(full).StartsWith("run-", StringComparison.Ordinal)) return;
-        for (int attempt = 0; attempt < 3; attempt++)
+        return (File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0;
+    }
+
+    private static void CheckUnlocked(string path, FileAccess access = FileAccess.Read)
+    {
+        if (File.Exists(path))
+            using (new FileStream(path, FileMode.Open, access, FileShare.None)) { }
+    }
+
+    private static void CheckApplicationExited(string directory)
+    {
+        // Windows permits read handles to mapped EXEs. A write handle also
+        // checks the image mapping when an older launcher has no sentinel lease.
+        CheckUnlocked(Path.Combine(directory, "MoonLyrics.exe"), FileAccess.Write);
+    }
+
+    private static void DeleteUnusedCache(string directory)
+    {
+        // The cache-key mutex bars new launches between this check and deletion.
+        CheckUnlocked(Path.Combine(directory, ReadyFile));
+        CheckApplicationExited(directory);
+        Directory.Delete(directory, true);
+    }
+
+    private static void TryDelete(string directory)
+    {
+        try { Directory.Delete(directory, true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+    }
+
+    private static void CleanupStale(string root)
+    {
+        try
         {
-            try
+            var staleBefore = DateTime.UtcNow.AddMinutes(-5);
+            foreach (string directory in Directory.EnumerateDirectories(root))
             {
-                if (Directory.Exists(full)) Directory.Delete(full, true);
-                return;
+                try
+                {
+                    if (IsReparsePoint(directory)) continue;
+                    string name = Path.GetFileName(directory);
+                    if (name.StartsWith(CachePrefix, StringComparison.OrdinalIgnoreCase))
+                    {
+                        string key = name.Substring(CachePrefix.Length);
+                        if (string.Equals(key, CacheKey, StringComparison.OrdinalIgnoreCase)) continue;
+                        using (var mutex = CacheMutex(key))
+                        {
+                            if (!EnterMutex(mutex, 0)) continue;
+                            try { DeleteUnusedCache(directory); }
+                            finally { mutex.ReleaseMutex(); }
+                        }
+                    }
+                    else if (name.StartsWith("run-", StringComparison.OrdinalIgnoreCase))
+                    {
+                        CheckApplicationExited(directory);
+                        TryDelete(directory);
+                    }
+                    else if (name.StartsWith("staging-", StringComparison.OrdinalIgnoreCase)
+                        && Directory.GetLastWriteTimeUtc(directory) < staleBefore)
+                    {
+                        CheckUnlocked(Path.Combine(directory, ExtractionLock));
+                        if (Directory.GetLastWriteTimeUtc(directory) < staleBefore) TryDelete(directory);
+                    }
+                }
+                catch (IOException) { }
+                catch (UnauthorizedAccessException) { }
+                catch (System.Security.SecurityException) { }
+                catch (ArgumentException) { } // Unexpected directory name exceeds mutex name limits.
             }
-            catch (IOException) { Thread.Sleep(100 * (attempt + 1)); }
-            catch (UnauthorizedAccessException) { return; }
         }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
+        catch (System.Security.SecurityException) { }
     }
 }

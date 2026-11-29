@@ -1,5 +1,6 @@
 """Embed the verified one-folder bundle in a Windows single-file launcher."""
 import argparse
+import hashlib
 import os
 from pathlib import Path
 import re
@@ -23,6 +24,10 @@ def build(folder, output, work, version, icon):
         for path in sorted(folder.rglob('*')):
             if path.is_file() and 'MoonLyrics-data' not in path.relative_to(folder).parts:
                 archive.write(path, path.relative_to(folder).as_posix())
+    with payload.open('rb') as archive:
+        fingerprint = hashlib.file_digest(archive, 'sha256').hexdigest()[:12]
+    safe_version = re.sub(r'[^A-Za-z0-9._-]', '_', version)
+    payload_cache_key = f'{safe_version}-{fingerprint}'
     numeric = '.'.join(str(int(value or 0)) for value in match.groups())
     metadata = work / 'version.cs'
     metadata.write_text(
@@ -32,7 +37,10 @@ def build(folder, output, work, version, icon):
         '[assembly: AssemblyDescription("MoonLyrics desktop lyrics")]\n'
         f'[assembly: AssemblyFileVersion("{numeric}")]\n'
         f'[assembly: AssemblyVersion("{numeric}")]\n'
-        f'[assembly: AssemblyInformationalVersion("{version}")]\n', encoding='utf-8')
+        f'[assembly: AssemblyInformationalVersion("{version}")]\n'
+        'internal static class MoonLyricsBuildInfo {\n'
+        f'    public const string CacheKey = "{payload_cache_key}";\n'
+        '}\n', encoding='utf-8')
     source = Path(__file__).resolve().parent
     environment = dict(os.environ, TEMP=str(work), TMP=str(work))
     subprocess.run([

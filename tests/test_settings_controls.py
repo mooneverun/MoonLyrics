@@ -200,6 +200,8 @@ class SettingsControlsTests(unittest.TestCase):
                 self.assertEqual(self.control.storefront.currentText(), translate(language, "中国大陆"))
                 self.assertEqual(self.control.media_status.text(), translate(language, "已暂停"))
                 self.assertEqual(self.control.lyric_timing.text(), translate(language, "标准"))
+                self.assertEqual(self.control.capture_backend.text(), translate(language, "取样后端：{backend}",
+                    backend=translate(language, "Windows 放大镜")))
                 self.assertEqual(self.control.track_title.text(), "等待 Apple Music", "A song title was translated as UI text")
                 self.assertEqual(self.control.track_details.text(), "歌手 Artist 가수 · 繁體專輯")
                 self.assertIs(self.control.glass.view.lyrics, document)
@@ -212,6 +214,9 @@ class SettingsControlsTests(unittest.TestCase):
         self.language("en")
         self.assertIn("Memory", self.control.stats.text())
         self.assertIn("Desktop capture", self.control.timing.text())
+        with patch.object(self.control.glass.capture, "_backend_name", "wgc"):
+            self.control.render_stats()
+            self.assertEqual(self.control.capture_backend.text(), "Capture backend: Windows Graphics Capture (WGC)")
 
     def test_status_error_and_pause_states_survive_language_switch(self):
         self.control.failed("无效的桌面取样尺寸")

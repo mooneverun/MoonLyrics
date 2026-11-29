@@ -126,9 +126,13 @@ class SettingsGlassTests(unittest.TestCase):
         class Background(QWidget):
             def paintEvent(self,event):
                 painter=QPainter(self);painter.fillRect(self.rect(),QColor('#297ebb'));painter.end()
-        back=Background();back.setWindowFlags(Qt.WindowType.FramelessWindowHint)
-        bounds=self.app.primaryScreen().availableGeometry();back.setGeometry(bounds);back.show()
-        c=self.control;c.move(bounds.left()+100,bounds.top()+30);c.show();c.raise_();c.activateWindow()
+        # Keep this real-screen pixel check above unrelated desktop windows.
+        back=Background();back.setWindowFlags(Qt.WindowType.FramelessWindowHint | Qt.WindowType.WindowStaysOnTopHint)
+        bounds=self.app.primaryScreen().availableGeometry()
+        c=self.control;c.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint)
+        c.move(bounds.left()+100,bounds.top()+30)
+        back.setGeometry(c.geometry().adjusted(-16,-16,16,16));back.show()
+        c.show();c.raise_();c.activateWindow()
         self.glass=c.glass;self.glass.move(bounds.right()-self.glass.width()-30,bounds.top()+50);self.glass.show()
         def screen_pixel():
             awareness=native.api(native.user32,'SetThreadDpiAwarenessContext',native.C.c_void_p,native.C.c_void_p)

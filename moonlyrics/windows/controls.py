@@ -92,7 +92,8 @@ class Controls(SettingsWindow):
     def prepare_translations(self):
         # Bind only static UI text; never translate song titles or replace live status with initial text.
         dynamic = (self.track_title, self.track_details, self.media_status, self.lyrics_status,
-                   self.lyric_timing, self.stats, self.timing, self.hardware, self.status, self.pause, self.cache_status,
+                   self.lyric_timing, self.stats, self.timing, self.capture_backend, self.hardware,
+                   self.status, self.pause, self.cache_status,
                    self.material_description,self.appearance_caption,self.reserve_source,self.position_label,self.runtime_summary)
         self.text_bindings = []
         objects = [self, self.glass] + self.findChildren(QWidget) + self.findChildren(QAction)
@@ -614,6 +615,8 @@ class Controls(SettingsWindow):
 
     def render_stats(self):
         view = self.glass.view
+        backend = "Windows 图形捕获（WGC）" if self.glass.capture.backend_name == "wgc" else "Windows 放大镜"
+        self.capture_backend.setText(self.ui_text("取样后端：{backend}", backend=self.ui_text(backend)))
         if not self.samples:
             self.stats.setText(self.ui_text("正在测量 CPU、内存与实际帧率…"))
             self.hardware.setText(self.ui_text("正在识别显卡…"))

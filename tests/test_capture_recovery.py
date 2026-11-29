@@ -1,5 +1,6 @@
 """Desktop capture failures must recover without overriding an explicit pause."""
 import ctypes as C
+from hashlib import blake2b
 import sys
 import threading
 from types import SimpleNamespace
@@ -164,8 +165,9 @@ class CaptureRecoveryTests(unittest.TestCase):
         sampler = capture.DesktopRegion()
         self.addCleanup(sampler.close)
         raw = bytes(channel for y in range(90, 120) for x in range(90, 130) for channel in (x, y, 77, 255))
+        digest = blake2b(raw, digest_size=16).digest()
         worker = SimpleNamespace(lock=threading.Lock(), error=None,
-                                 latest=((123, 90, 90, 40, 30), 1, (raw, 160), 12.),
+                                 latest=((123, 90, 90, 40, 30), 1, raw, digest, 12.),
                                  wake=threading.Event(), stopping=threading.Event(), join=Mock(), is_alive=lambda: False)
         sampler.worker = worker
         location = [100, 100]
@@ -197,13 +199,13 @@ class CaptureRecoveryTests(unittest.TestCase):
                 worker.pending = None
             # Fresh native frames keep the health heartbeat, but identical
             # pixels must not invalidate GPU textures or allocate a flipped copy.
-            worker.latest = (worker.latest[0], 2, (raw, 160), 12.)
+            worker.latest = (worker.latest[0], 2, raw, digest, 12.)
             self.assertIsNotNone(sampler.capture(123, 1, margin=8, refresh=False))
             self.assertEqual(sampler.revision, 1)
             self.assertIs(sampler.buffer, raw)
             self.assertEqual(C.string_at(sampler.bits, len(raw)), raw)
             changed = bytes([raw[0]^1])+raw[1:]
-            worker.latest = (worker.latest[0], 3, (changed, 160), 12.)
+            worker.latest = (worker.latest[0], 3, changed, blake2b(changed, digest_size=16).digest(), 12.)
             self.assertIsNotNone(sampler.capture(123, 1, margin=8, refresh=False))
             self.assertEqual(sampler.revision, 2)
             location[:] = 150, 100
@@ -217,7 +219,7 @@ class CaptureRecoveryTests(unittest.TestCase):
         worker.pending = worker.requested = first
         worker.wake.set()
         def sample(*args):
-            worker.raw = bytes(400), 40
+            worker.backend.raw = bytes(400), 40
             worker.requested = (123, 8, 0, 10, 10)
             worker.stopping.set()
             return True
@@ -249,7 +251,7 @@ class CaptureRecoveryTests(unittest.TestCase):
         received = []
         def sample(hwnd, rect):
             received.append(rect.left)
-            worker.raw = bytes([rect.left])*400, 40
+            worker.backend.raw = bytes([rect.left])*400, 40
             if len(received) == 2:
                 worker.stopping.set()
             return True
@@ -285,13 +287,13 @@ class CaptureRecoveryTests(unittest.TestCase):
                 sources = []
                 def source(hwnd, rect):
                     sources.append(rect.left)
-                    width, height = worker.dimensions
-                    worker.raw = bytes(width*height*4), width*4
+                    width, height = worker.backend.dimensions
+                    worker.backend.raw = bytes(width*height*4), width*4
                     if len(sources) == 2: worker.stopping.set()
                     return True
                 def redraw(hwnd):
-                    width, height = worker.dimensions
-                    worker.raw = bytes([255])*(width*height*4), width*4
+                    width, height = worker.backend.dimensions
+                    worker.backend.raw = bytes([255])*(width*height*4), width*4
                     return True
                 with patch.object(capture, 'mag_initialize', return_value=True), \
                         patch.object(capture, 'create_window', side_effect=[1234, 1235]), \
@@ -307,8 +309,8 @@ class CaptureRecoveryTests(unittest.TestCase):
                         patch.object(capture, 'mag_uninitialize'):
                     worker.run()
                 self.assertIsNone(worker.error)
-                self.assertEqual(worker.latest[2][0][0], 255)
-                self.assertEqual(client.latest[2][0][0], 255)
+                self.assertEqual(worker.latest[2][0], 255)
+                self.assertEqual(client.latest[2][0], 255)
 
     def test_closing_a_settings_mailbox_does_not_stop_the_lyric_sampler(self):
         primary = capture.DesktopRegion()

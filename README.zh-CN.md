@@ -26,7 +26,7 @@
 
 运行要求：64 位 Windows 10（2004+）或 Windows 11，显卡支持 OpenGL 3.3。当前已在 Windows 11 验证，Windows 10 尚未实机测试，macOS 版暂未提供。FPS 设置为刷新上限，实际帧率取决于设备性能。
 
-单文件 EXE 会自动选择可写的解压位置。用户数据目录或系统临时目录不可用时，会使用 EXE 旁的 `MoonLyrics-data\runtime\`，退出后清理展开的依赖。复制到其他电脑时只需要 EXE。
+单文件 EXE 会复用同一版本和载荷已解压的依赖，依次尝试用户数据目录、系统临时目录和 EXE 旁的 `MoonLyrics-data\runtime\`。启动时会清理闲置的旧缓存。复制到其他电脑时只需要 EXE。
 
 ## 说明
 

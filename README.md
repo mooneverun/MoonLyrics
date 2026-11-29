@@ -26,7 +26,7 @@ Floating desktop lyrics for Apple Music on Windows, with smooth scrolling and li
 
 Requires 64-bit Windows 10 (2004+) or Windows 11 and OpenGL 3.3 support. Tested on Windows 11; Windows 10 has not been tested on a physical device. A macOS version is not available yet. The FPS setting is an upper limit, not a guaranteed frame rate.
 
-The single-file EXE automatically chooses a writable extraction folder. If AppData or the system temporary folder is unavailable, it uses `MoonLyrics-data\runtime\` beside the EXE and removes the unpacked dependencies after exit. Only the EXE needs to be copied to another computer.
+The single-file EXE reuses extracted dependencies for the same version and payload. It stores the cache in AppData, the system temporary folder, or `MoonLyrics-data\runtime\` beside the EXE, whichever is writable. It cleans up old caches when they are idle. Only the EXE needs to be copied to another computer.
 
 ## Notes
 
