@@ -2,10 +2,30 @@ import json
 import unittest
 import moonlyrics.styles as style_settings
 
-from moonlyrics.styles import DEFAULTS, PRESETS, normalized
+from moonlyrics.styles import DEFAULTS, PRESETS, STOREFRONTS, normalized
 
 
 class StyleTests(unittest.TestCase):
+    def test_all_storefronts_round_trip_and_invalid_values_use_china(self):
+        self.assertEqual(set(STOREFRONTS), {"cn", "hk", "tw", "jp", "kr", "us", "gb", "sg", "tr"})
+        self.assertEqual(DEFAULTS["storefront"], "cn")
+        for storefront in STOREFRONTS:
+            settings = normalized({"storefront": storefront})
+            self.assertEqual(normalized(json.loads(json.dumps(settings)))["storefront"], storefront)
+        for invalid in (None, "xx", ["jp"]):
+            self.assertEqual(normalized({"storefront": invalid})["storefront"], "cn")
+
+    def test_position_round_trip_and_invalid_values(self):
+        for slot in (None, *range(6)):
+            settings = normalized(dict(lyric_x=-1760, lyric_y=0, lyric_position=slot))
+            self.assertEqual(normalized(json.loads(json.dumps(settings))), settings)
+            self.assertEqual((settings["lyric_x"], settings["lyric_y"], settings["lyric_position"]), (-1760, 0, slot))
+        for invalid in (False, 4.0, "4", [], float("inf"), float("nan")):
+            settings = normalized(dict(lyric_x=invalid, lyric_y=invalid, lyric_position=invalid))
+            self.assertEqual((settings["lyric_x"], settings["lyric_y"], settings["lyric_position"]), (None, None, None))
+        for slot in (-1, 6):
+            self.assertIsNone(normalized(dict(lyric_position=slot))["lyric_position"])
+
     def test_appearance_modes_round_trip_and_migrate_old_transparency(self):
         self.assertEqual(DEFAULTS["appearance_mode"], "system")
         for mode in ("day", "night", "system"):

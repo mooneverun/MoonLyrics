@@ -15,6 +15,7 @@ class GlassWindow(QWidget):
     failed = pyqtSignal(str)
     capture_status_changed = pyqtSignal(bool)
     media_command = pyqtSignal(str)
+    position_changed = pyqtSignal(int, int)
 
     def __init__(self, settings):
         super().__init__()
@@ -86,6 +87,11 @@ class GlassWindow(QWidget):
         super().moveEvent(event)
         if hasattr(self, "move_refresh") and not self.paused and not self.retry_delay:
             self.move_refresh.start(0)
+
+    def fit_position(self, x, y, bounds):
+        self.resize(min(self.settings["width"], bounds.width()), min(self.settings["height"], bounds.height()))
+        self.move(max(bounds.left(), min(x, bounds.right() - self.width() + 1)),
+                  max(bounds.top(), min(y, bounds.bottom() - self.height() + 1)))
 
     def resizeEvent(self, event):
         super().resizeEvent(event)
@@ -250,18 +256,19 @@ class GlassWindow(QWidget):
         if self.drag_anchor is not None:
             desired = self.drag_start + event.globalPosition().toPoint() - self.drag_anchor
             screen = QApplication.screenAt(event.globalPosition().toPoint()) or self.screen()
-            bounds = screen.availableGeometry()
-            self.move(max(bounds.left(), min(desired.x(), bounds.right() - self.width() + 1)),
-                      max(bounds.top(), min(desired.y(), bounds.bottom() - self.height() + 1)))
+            self.fit_position(desired.x(), desired.y(), screen.availableGeometry())
 
     def mouseReleaseEvent(self, event):
         if event.button() != Qt.MouseButton.LeftButton:
             event.accept()
             return
+        moved = self.drag_anchor is not None and self.pos() != self.drag_start
         self.drag_anchor = None
         self.setCursor(Qt.CursorShape.OpenHandCursor)
         self.reveal_transport(self.underMouse())
         self.refresh()
+        if moved:
+            self.position_changed.emit(self.x(), self.y())
 
     def closeEvent(self, event):
         self.transport_animation.stop()

@@ -7,9 +7,14 @@ PRESETS = {
 }
 APPEARANCE_MODES = {"day": "日间模式", "night": "夜间模式", "system": "跟随系统"}
 LYRIC_SOURCES = {"kugou": "酷狗", "lrclib": "LRCLIB", "netease": "网易云", "qq": "QQ音乐"}
+STOREFRONTS = {
+    "cn": "中国大陆", "hk": "香港", "tw": "台湾", "jp": "日本", "kr": "韩国",
+    "us": "美国", "gb": "英国", "sg": "新加坡", "tr": "土耳其",
+}
 FPS_OPTIONS = (15, 30, 60, 120)
-DEFAULTS = dict(appearance_mode="system", width=580, height=80, fps=30, storefront="tr", language="zh_CN", lyric_offset_ms=1000, lyric_timing_version=1,
-                lyric_source_order=tuple(LYRIC_SOURCES)[:3], lyric_font="Noto Sans SC Black")
+DEFAULTS = dict(appearance_mode="system", width=580, height=80, fps=30, storefront="cn", language="zh_CN", lyric_offset_ms=1000, lyric_timing_version=1,
+                lyric_source_order=tuple(LYRIC_SOURCES)[:3], lyric_font="Noto Sans SC Black",
+                lyric_x=None, lyric_y=None, lyric_position=None)
 LIMITS = dict(width=(320, 960), height=(80, 240), lyric_offset_ms=(-3000, 3000))
 
 
@@ -43,8 +48,15 @@ def normalized(values):
     family = values.get("lyric_font")
     if isinstance(family, str) and 0 < len(family.strip()) <= 128 and family.isprintable():
         result["lyric_font"] = family.strip()
-    if values.get("storefront") in ("tr", "cn", "hk", "tw", "us"):
-        result["storefront"] = values["storefront"]
+    storefront = values.get("storefront")
+    if isinstance(storefront, str) and storefront in STOREFRONTS:
+        result["storefront"] = storefront
+    for axis in ("lyric_x", "lyric_y"):
+        if type(values.get(axis)) is int:
+            result[axis] = values[axis]
+    position = values.get("lyric_position")
+    if type(position) is int and 0 <= position <= 5:
+        result["lyric_position"] = position
     result["lyric_source_order"] = normalized_source_order(values.get("lyric_source_order"))
     return result
 

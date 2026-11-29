@@ -24,12 +24,12 @@ import requests
 from .. import __version__
 from ..playback import finite
 from ..styles import normalized_source_order
-from .cache import CACHE_AGE, CACHE_BYTES, CACHE_LIMIT
+from .cache import CACHE_AGE, CACHE_BYTES, CACHE_LIMIT, MATCHER_CACHE_VERSION
 from .finder import LyricsFinder, lyrics_probe
 from .models import LyricCandidate, LyricLine, Lyrics, MatchEvidence, SearchCancelled, StageExpired, Track
 from .normalize import (
     _album_versions, _embedded_reading, _feature, _recording_labels, _remaster, _simplified, _traditional,
-    artist_parts, bilingual_parts, catalog_names, has_chinese, has_korean, match_rank, metadata_rank, name_forms,
+    artist_parts, bilingual_parts, catalog_names, has_chinese, has_japanese, has_korean, match_rank, metadata_rank, name_forms,
     normalize, recording_evidence, recording_rosters, recording_version, related_artist_name, same_artist_groups,
     same_artists, split_credit, title_name,
 )

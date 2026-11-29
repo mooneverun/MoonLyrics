@@ -5,7 +5,7 @@ from PyQt6.QtWidgets import (QComboBox, QFontComboBox, QFrame, QGridLayout,
     QHBoxLayout, QLabel, QMenu, QProgressBar, QPushButton, QSizePolicy, QSlider,
     QToolButton, QVBoxLayout, QWidget, QWidgetAction)
 
-from .styles import APPEARANCE_MODES, DEFAULTS, FPS_OPTIONS, LIMITS, LYRIC_SOURCES, PRESETS
+from .styles import APPEARANCE_MODES, DEFAULTS, FPS_OPTIONS, LIMITS, LYRIC_SOURCES, PRESETS, STOREFRONTS
 from .i18n import LANGUAGES
 
 SHORT_MODES = {'day':'日间', 'night':'夜间', 'system':'跟随系统'}
@@ -104,7 +104,7 @@ def build_settings(c, settings, media):
     match=section('歌词匹配','audio-lines')
     region=row(8);region.addWidget(label('曲目地区'));region.addStretch()
     c.storefront=combo(width=120)
-    for key,text in (('tr','土耳其'),('cn','中国大陆'),('hk','香港'),('tw','台湾'),('us','美国')):c.storefront.addItem(text,key)
+    for key,text in STOREFRONTS.items():c.storefront.addItem(text,key)
     c.storefront.setCurrentIndex(c.storefront.findData(settings['storefront']))
     c.storefront.setToolTip('仅用于跨地区曲名匹配，不会修改 Apple Music 账号地区。')
     c.storefront.currentIndexChanged.connect(c.storefront_changed);region.addWidget(c.storefront)
@@ -158,15 +158,16 @@ def build_settings(c, settings, media):
         slider.setValue(settings[key]//step);slider.setAccessibleName(text);caption.setBuddy(slider)
         value=label('','sliderValue');value.setFixedWidth(61);value.setAlignment(Qt.AlignmentFlag.AlignRight|Qt.AlignmentFlag.AlignVCenter)
         def change(number,field=key,readout=value,unit=step):
-            c.settings[field]=number*unit;readout.setText(f'{number*unit} px')
-            c.glass.resize(c.settings['width'],c.settings['height']);c.glass.refresh()
-        slider.valueChanged.connect(change);change(slider.value());c.sliders[key]=slider
+            readout.setText(f'{number*unit} px')
+            c.lyric_size_changed(field, number*unit)
+        value.setText(f'{settings[key]} px')
+        slider.valueChanged.connect(change);c.sliders[key]=slider
         sizing.addWidget(slider,1);sizing.addWidget(value);display.addLayout(sizing)
     display.addSpacing(14);position_label=row();position_label.addWidget(label('快捷位置'));position_label.addStretch()
     c.position_label=label('屏幕下方','secondary');position_label.addWidget(c.position_label);display.addLayout(position_label);display.addSpacing(8)
     positions=row(7);c.position_buttons=[]
     for index,(text,icon) in enumerate(zip(POSITION_LABELS,('arrow-up-left','arrow-up','arrow-up-right','arrow-down-left','arrow-down','arrow-down-right'))):
-        item=button(text,'positionChoice',36);item.setCheckable(True);item.setAutoExclusive(True);item.setChecked(index==4)
+        item=button(text,'positionChoice',36);item.setCheckable(True);item.setAutoExclusive(True)
         item.setIconSize(QSize(13,13));c.ui_icons.append((item,icon,13,'position'))
         item.clicked.connect(lambda checked=False,slot=index:c.place_lyrics(slot));positions.addWidget(item,1);c.position_buttons.append(item)
     display.addLayout(positions);display.addSpacing(14)

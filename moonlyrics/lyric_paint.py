@@ -26,13 +26,12 @@ def text_width(text, family):
     return QFontMetricsF(lyric_font(family)).horizontalAdvance(text)
 
 
-def lyric_pan(document, position, width, family, end_time=None):
-    index = document.index_at(position) if document else -1
+def lyric_pan_window(document, index, width, family, end_time=None):
     if index < 0:
-        return index, 0.
+        return None
     excess = text_width(document.lines[index].text, family) - (width - 48)
     if excess <= 0:
-        return index, 0.
+        return None
     cue = document.lines[index].time
     if index + 1 < len(document.lines):
         duration = document.lines[index + 1].time - cue
@@ -41,7 +40,17 @@ def lyric_pan(document, position, width, family, end_time=None):
     else:
         duration = max(6., excess / 45 + 1.2)
     hold, tail = min(.6, duration * .12), min(.8, duration * .2)
-    progress = max(0., min(1., (position - cue - hold) / max(.01, duration - hold - tail)))
+    start = cue + hold
+    return start, start + max(.01, duration - hold - tail)
+
+
+def lyric_pan(document, position, width, family, end_time=None):
+    index = document.index_at(position) if document else -1
+    window = lyric_pan_window(document, index, width, family, end_time)
+    if window is None:
+        return index, 0.
+    start, end = window
+    progress = max(0., min(1., (position - start) / (end - start)))
     return index, progress * progress * (3 - 2 * progress)
 
 

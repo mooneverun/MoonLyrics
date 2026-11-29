@@ -5,6 +5,7 @@ import ctypes as C
 from ctypes import wintypes as W
 import json
 import logging
+from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
 import sys
@@ -16,6 +17,22 @@ from .. import windows
 from ..i18n import translate, translate_message
 from ..styles import DEFAULTS, normalized
 from . import system
+from .single_instance import SingleInstance
+
+
+def configure_logging(directory):
+    path = directory / "MoonLyrics.log"
+    for handler in windows.LOG.handlers[:]:
+        if handler.name == "MoonLyrics.file":
+            if handler.baseFilename == str(path.resolve()):
+                return
+            windows.LOG.removeHandler(handler)
+            handler.close()
+    handler = RotatingFileHandler(path, maxBytes=2 * 1024 * 1024, backupCount=3, encoding="utf-8")
+    handler.set_name("MoonLyrics.file")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    windows.LOG.setLevel(logging.INFO)
+    windows.LOG.addHandler(handler)
 
 
 def main():
@@ -38,9 +55,6 @@ def main():
                          "MoonLyrics cannot write its data folder. Extract it to a writable folder and try again.",
                     "MoonLyrics", 0x10)
         return 1
-    logging.basicConfig(filename=windows.APP_DIR / "MoonLyrics.log", level=logging.INFO,
-                        format="%(asctime)s %(levelname)s %(message)s", encoding="utf-8")
-    windows.LOG.info("Starting MoonLyrics; frozen=%s", getattr(sys, "frozen", False))
     if args.startup_probe:
         assets = Path(__file__).resolve().parents[2] / "assets"
         files = ("moonlyrics-icon.ico", "NotoSansSC-Black.otf", "Glasswork-LICENSE.txt", "Atrium-LICENSE.txt")
@@ -58,6 +72,27 @@ def main():
     fmt.setAlphaBufferSize(8); fmt.setDepthBufferSize(0); fmt.setStencilBufferSize(0); fmt.setSamples(0)
     fmt.setSwapInterval(0); QSurfaceFormat.setDefaultFormat(fmt)
     app = QApplication(sys.argv[:1])
+    instance = None
+    try:
+        if not (args.self_test or args.media_probe or args.lyrics_probe):
+            instance = SingleInstance(windows.APP_DIR)
+            if not instance.start():
+                return 0
+        configure_logging(windows.APP_DIR)
+        windows.LOG.info("Starting MoonLyrics; frozen=%s", getattr(sys, "frozen", False))
+        return run(app, args, instance)
+    except Exception as exc:
+        windows.LOG.exception("Startup failed")
+        if not args.self_test:
+            QMessageBox.critical(None, translate(DEFAULTS["language"], "MoonLyrics 无法启动"),
+                                 translate_message(DEFAULTS["language"], str(exc)))
+        return 1
+    finally:
+        if instance is not None:
+            instance.close()
+
+
+def run(app, args, instance):
     if windows.load_bundled_font() < 0:
         windows.LOG.warning("Bundled Noto Sans SC Black unavailable; using installed/system fonts")
     app.setApplicationName("MoonLyrics")
@@ -81,6 +116,7 @@ def main():
         control = windows.Controls(settings, save=not args.self_test, media=not args.self_test)
         if args.self_test:
             return windows.self_test(app, control, args.report, args.preview)
+        instance.show_settings.connect(control.restore_settings)
         control.show(); control.glass.show()
         return app.exec()
     except Exception as exc:

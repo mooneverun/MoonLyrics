@@ -49,9 +49,44 @@ class RuntimeSchedulingTests(unittest.TestCase):
         self.assertFalse(self.control.media_timer.isActive())
         self.control.set_playback(PlaybackSnapshot(status='playing', title='Test', observed_at=native.time.perf_counter()))
         self.assertTrue(self.control.media_timer.isActive())
-        self.assertEqual(self.control.media_timer.interval(), 33)
+        self.assertEqual(self.control.media_timer.interval(), 100)
         self.assertTrue(self.glass.paused)
         self.assertFalse(self.glass.timer.isActive())
+
+    def test_scroll_wakes_before_the_transition_and_uses_the_selected_frame_rate(self):
+        c = self.control
+        c.set_playback(PlaybackSnapshot(status="playing", title="Track", duration=60))
+        c.glass.view.set_lyrics(Lyrics((LyricLine(1, "A"), LyricLine(10, "B"))))
+        for fps, interval in ((60, 17), (120, 8)):
+            c.fps.setCurrentIndex(c.fps.findData(fps))
+            for position, expected in ((3, 100), (9.3, 44), (9.4, interval), (10, 100)):
+                with self.subTest(fps=fps, position=position):
+                    with patch.object(c.lyric_clock, "position_at", return_value=position - 1):
+                        c.advance_display()
+                    self.assertEqual(c.media_timer.interval(), expected)
+
+    def test_long_line_runs_at_full_rate_between_the_initial_hold_and_final_tail(self):
+        c = self.control
+        c.set_playback(PlaybackSnapshot(status="playing", title="Track", duration=20))
+        c.glass.view.set_lyrics(Lyrics((LyricLine(1, "Moonlight " * 50),)))
+        for position, expected in ((1, 100), (1.61, 8), (10, 8), (20.3, 100), (21, 100)):
+            with self.subTest(position=position):
+                with patch.object(c.lyric_clock, "position_at", return_value=position - 1):
+                    c.advance_display()
+                self.assertEqual(c.media_timer.interval(), expected)
+
+    def test_settings_refresh_stays_at_ten_hz_during_fast_animation(self):
+        c = self.control
+        c.set_playback(PlaybackSnapshot(status="playing", title="Track", duration=60))
+        c.glass.view.set_lyrics(Lyrics((LyricLine(1, "Moonlight " * 40),)))
+        with patch.object(c, "isVisible", return_value=True), \
+                patch.object(c.lyric_clock, "position_at", return_value=10), \
+                patch.object(native.time, "monotonic", side_effect=(1, 1.008, 1.05, 1.11)), \
+                patch.object(c.media_time, "setText") as set_text:
+            for _ in range(4):
+                c.advance_display()
+            self.assertEqual(c.media_timer.interval(), 8)
+            self.assertEqual(set_text.call_count, 2)
 
     def test_hidden_settings_do_not_refresh_labels_while_lyrics_advance(self):
         self.control.hide()

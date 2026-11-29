@@ -10,16 +10,18 @@ from .. import lyrics
 
 
 CACHE_LIMIT, CACHE_BYTES, CACHE_AGE = 500, 20 * 1024 * 1024, 30 * 86400
+MATCHER_CACHE_VERSION = 2
 
 
 class _LyricsCache:
     """SQLite storage used by LyricsFinder alongside its in-memory cache."""
 
     def _cache_key(self, track, storefront, order):
-        # Keep punctuation and version labels; upgrades must recheck old matching decisions.
+        # Keep punctuation and version labels. Matcher changes recheck old decisions.
         names = [" ".join(unicodedata.normalize("NFKC", name).casefold().split())
                  for name in (track.title, track.artist, track.album)]
-        return sha256(json.dumps([1, lyrics.__version__, names, storefront, order], ensure_ascii=False).encode()).hexdigest()
+        return sha256(json.dumps([lyrics.MATCHER_CACHE_VERSION, names, storefront, order],
+                                 ensure_ascii=False).encode()).hexdigest()
 
     def _cached_lyrics(self, track, storefront, order):
         if self.cache_path is None or track.duration <= 0:

@@ -5,13 +5,29 @@ from unittest.mock import Mock, patch
 
 import requests
 
-from moonlyrics.lyrics import Lyrics, LyricsFinder, LyricLine, SearchCancelled, Track, match_rank, normalize, parse_lrc, parse_synced_lrc, related_artist_name
+from moonlyrics.lyrics import (Lyrics, LyricsFinder, LyricLine, SearchCancelled, Track, bilingual_parts, has_japanese,
+                              match_rank, name_forms, normalize, parse_lrc, parse_synced_lrc, related_artist_name)
 from moonlyrics.styles import DEFAULTS
 
 SAMPLE = "[00:01.00]窗前的月光\n[00:03.50]慢慢经过身旁\n[00:06.00]\n[00:08.00]下一句轻轻唱"
 
 
 class ParserTests(TestCase):
+    def test_japanese_kana_and_bilingual_title_forms(self):
+        self.assertTrue(has_japanese("かな"))
+        self.assertTrue(has_japanese("カナ"))
+        for text in ("日本", "달빛", "YOASOBI"):
+            self.assertFalse(has_japanese(text))
+        self.assertEqual(normalize("ｶﾞ"), normalize("ガ"))
+        self.assertNotEqual(normalize("カ"), normalize("ガ"))
+        self.assertEqual(bilingual_parts("夜に駆ける (Racing into the Night)"), ("夜に駆ける", "Racing into the Night"))
+        self.assertEqual(bilingual_parts("よる (Night)"), ("よる", "Night"))
+        self.assertTrue({normalize("YOASOBI"), normalize("夜に駆ける")} <= name_forms("YOASOBI 夜に駆ける"))
+        self.assertIn(normalize("エメ"), name_forms("Aimer エメ"))
+        aliases = [Track("よる", "エメ", duration=180), Track("Night", "Aimer", duration=180)]
+        self.assertIsNotNone(match_rank(Track("よる (Night)", "Aimer (エメ)", duration=180), aliases))
+        self.assertIsNone(match_rank(Track("よる (Live)", "Aimer (エメ)", duration=180), aliases))
+
     def test_synced_lyric_quality_rejects_placeholders_corrupt_offsets_and_outside_cues(self):
         for text in ("[00:00.00]暂无歌词", "[10:00]A\n[11:00]B", "[offset:" + "9" * 400 + "]\n" + SAMPLE):
             self.assertEqual(parse_synced_lrc(text, 100), ())
@@ -309,6 +325,7 @@ class FinderTests(TestCase):
         self.finder._json = Mock(side_effect=[
             dict(results=[self.apple_record(123, "Far Away", "Sam Lee")]),
             requests.ConnectionError("one region unavailable"),
+            dict(results=[]),  # The Japanese storefront has no localized record.
             dict(results=[self.apple_record(123, "遠走高飛", "李聖傑")]),
         ])
         self.finder._lrclib = Mock(return_value=None)

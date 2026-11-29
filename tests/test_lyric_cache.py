@@ -115,15 +115,22 @@ class LyricCacheTests(unittest.TestCase):
         self.assertIsNotNone(successful.find(self.track)[0])
         successful._kugou.assert_called_once()
 
-    def test_old_cache_and_future_matching_versions_are_rechecked(self):
+    def test_expired_cache_is_rechecked(self):
         first = self.seed()
         with patch("moonlyrics.lyrics.time.time", return_value=1):
             with closing(sqlite3.connect(first.cache_path)) as db, db:
                 db.execute("UPDATE lyrics SET saved=1")
         self.assertIsNone(first._cached_lyrics(self.track, "tr", self.order))
-        first.find(self.track, force=True)
+
+    def test_app_version_change_preserves_cached_lyrics(self):
+        self.seed()
         with patch("moonlyrics.lyrics.__version__", "0.1.2"):
-            self.assertIsNone(first._cached_lyrics(self.track, "tr", self.order))
+            self.assertEqual(self.finder(False).find(self.track)[0], self.document)
+
+    def test_matcher_version_change_invalidates_cached_lyrics(self):
+        self.seed()
+        with patch("moonlyrics.lyrics.MATCHER_CACHE_VERSION", 999):
+            self.assertIsNone(self.finder(False).find(self.track)[0])
 
     def test_malformed_timing_is_ignored_and_fresh_result_repairs_the_entry(self):
         first = self.seed()

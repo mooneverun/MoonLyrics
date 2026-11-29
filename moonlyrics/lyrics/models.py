@@ -48,13 +48,20 @@ class Lyrics:
     def index_at(self, position):
         return bisect_right(self.lines, position, key=lambda line: line.time) - 1
 
+    def scroll_span(self, index):
+        if index >= len(self.lines) - 1:
+            return 0.
+        if index < 0:
+            return .65
+        return min(.65, (self.lines[index + 1].time - self.lines[index].time) * .6)
+
     def scroll_at(self, position):
         """Ease into the next line before its cue, arriving exactly on time."""
         index = self.index_at(position)
         if index >= len(self.lines) - 1:
             return float(index)
         cue = self.lines[index + 1].time
-        span = min(.65, (cue - self.lines[index].time) * .6) if index >= 0 else .65
+        span = self.scroll_span(index)
         if span <= 0:
             return float(index)
         fraction = max(0., min(1., (position - cue + span) / span))

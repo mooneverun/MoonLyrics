@@ -23,7 +23,8 @@ _album_versions = {"live", "remix", "instrumental", "karaoke", "cover", "acousti
 def normalize(text):
     value = lyrics._simplified.convert(unicodedata.normalize("NFKC", str(text or ""))).casefold()
     value = unicodedata.normalize("NFKD", value).replace("ı", "i")
-    return "".join(c for c in value if c.isalnum() and not unicodedata.combining(c))
+    # Keep kana voicing while still folding Latin accents.
+    return "".join(c for c in value if (c.isalnum() and not unicodedata.combining(c)) or c in "\u3099\u309a")
 
 
 def title_name(text):
@@ -40,6 +41,10 @@ def has_chinese(text):
 
 def has_korean(text):
     return any("\uac00" <= char <= "\ud7af" or "\u1100" <= char <= "\u11ff" for char in text)
+
+
+def has_japanese(text):
+    return any("\u3040" <= char <= "\u309f" or "\u30a0" <= char <= "\u30ff" for char in text)
 
 
 def split_credit(text):
@@ -73,7 +78,8 @@ def bilingual_parts(text):
              or re.fullmatch(r"([^:]+):([^:]+)", value))
     if match:
         left, right = match[1].strip(), match[2].strip()
-        script = lambda value: (has_chinese(value), has_korean(value), bool(re.search(r"[A-Za-z]", value)))
+        script = lambda value: (has_chinese(value), has_korean(value), has_japanese(value),
+                                bool(re.search(r"[A-Za-z]", value)))
         if (script(left) != script(right) and any(script(left)) and any(script(right))
                 and normalize(right) not in ("live", "remix", "cover", "instrumental", "karaoke")):
             return left, right
@@ -147,7 +153,7 @@ def name_forms(value, *, album=False):
         left, right = value[:space.start()], value[space.end():]
         if normalize(left) in _recording_labels or normalize(right) in _recording_labels:
             continue
-        native = lambda text: has_chinese(text) or has_korean(text)
+        native = lambda text: has_chinese(text) or has_korean(text) or has_japanese(text)
         latin = lambda text: bool(re.search(r"[A-Za-z]", text))
         if (native(left) and not latin(left) and latin(right) and not native(right)
                 or native(right) and not latin(right) and latin(left) and not native(left)):

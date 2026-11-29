@@ -1,7 +1,9 @@
 from pathlib import Path
 import json
+import logging
 import os
 import subprocess
+import sys
 import shutil
 import tempfile
 import unittest
@@ -69,6 +71,48 @@ class StorageTests(unittest.TestCase):
             with self.assertRaises(OSError):
                 storage.data_directory(self.preferred, self.application)
         self.assertEqual(create.call_count, 2)
+
+    def test_atomic_write_creates_parent_and_replaces_existing_utf8_file(self):
+        path = self.root / "settings" / "settings.json"
+        storage.atomic_write_text(path, "旧设置")
+        storage.atomic_write_text(path, "새 설정")
+        self.assertEqual(path.read_text(encoding="utf-8"), "새 설정")
+        self.assertEqual(list(path.parent.iterdir()), [path])
+
+    def test_atomic_write_cleans_temporary_file_and_preserves_target_on_failure(self):
+        path = self.root / "settings.json"
+        path.write_text("original", encoding="utf-8")
+        with patch.object(storage.os, "replace", side_effect=PermissionError("locked")) as replace:
+            with self.assertRaises(PermissionError):
+                storage.atomic_write_text(path, "new")
+        source, destination = replace.call_args.args
+        self.assertEqual((source.parent, destination), (path.parent, path))
+        self.assertFalse(source.exists())
+        self.assertEqual(path.read_text(encoding="utf-8"), "original")
+
+    @unittest.skipUnless(sys.platform == "win32", "Windows app logging")
+    def test_logging_rotates_with_three_backups_and_reuses_the_active_handler(self):
+        from moonlyrics.windows import app
+
+        logger = logging.Logger("test_moonlyrics")
+        self.addCleanup(lambda: [handler.close() for handler in logger.handlers])
+        with patch.object(app.windows, "LOG", logger):
+            app.configure_logging(self.root)
+            handler, = logger.handlers
+            self.assertIsInstance(handler, app.RotatingFileHandler)
+            self.assertEqual((handler.maxBytes, handler.backupCount, handler.encoding), (2 * 1024 * 1024, 3, "utf-8"))
+            app.configure_logging(self.root)
+            self.assertEqual(logger.handlers, [handler])
+            path = self.root / "MoonLyrics.log"
+            handler.stream.write("x" * handler.maxBytes)
+            handler.flush()
+            logger.info("新日志")
+            self.assertIn("新日志", path.read_text(encoding="utf-8"))
+            self.assertEqual((self.root / "MoonLyrics.log.1").stat().st_size, 2 * 1024 * 1024)
+            self.application.mkdir()
+            app.configure_logging(self.application)
+            self.assertEqual(len(logger.handlers), 1)
+            self.assertIsNone(handler.stream)
 
 
 @unittest.skipUnless(os.environ.get("MOONLYRICS_PACKAGED_EXE"), "Opt-in verification of the built Windows EXE")

@@ -3,17 +3,18 @@ import json
 from pathlib import Path
 from string import Formatter
 import sys
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
 from moonlyrics import __version__
 from moonlyrics.i18n import LANGUAGES, TEXTS, translate, translate_message
-from moonlyrics.styles import DEFAULTS, normalized
+from moonlyrics.styles import DEFAULTS, STOREFRONTS, normalized
 
 if sys.platform == "win32":
-    from PyQt6.QtCore import QEvent, QRect, Qt, QTimer
-    from PyQt6.QtGui import QFont, QFontDatabase
+    from PyQt6.QtCore import QEvent, QPointF, QRect, Qt, QTimer
+    from PyQt6.QtGui import QFont, QFontDatabase, QMouseEvent
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QStyle, QStyleOptionComboBox
     from moonlyrics import windows as native
@@ -196,7 +197,7 @@ class SettingsControlsTests(unittest.TestCase):
                 self.assertEqual(self.control.position_buttons[1].text(), translate(language, "上方"))
                 self.assertEqual(self.control.interaction_hint.text(), translate(language,
                     "按住歌词条可拖动；右键歌词条打开设置。最小化后设置窗口隐藏。"))
-                self.assertEqual(self.control.storefront.currentText(), translate(language, "土耳其"))
+                self.assertEqual(self.control.storefront.currentText(), translate(language, "中国大陆"))
                 self.assertEqual(self.control.media_status.text(), translate(language, "已暂停"))
                 self.assertEqual(self.control.lyric_timing.text(), translate(language, "标准"))
                 self.assertEqual(self.control.track_title.text(), "等待 Apple Music", "A song title was translated as UI text")
@@ -283,10 +284,124 @@ class SettingsControlsTests(unittest.TestCase):
         expected = [(-1896, -156), (-1250, -156), (-604, -156),
                     (-1896, 756), (-1250, 756), (-604, 756)]
         with patch.object(native.QApplication, "screenAt", return_value=screen):
-            for button, point in zip(self.control.position_buttons, expected):
+            for slot, (button, point) in enumerate(zip(self.control.position_buttons, expected)):
                 button.click()
                 self.assertEqual((self.control.glass.x(), self.control.glass.y()), point)
+                self.assertEqual(self.control.settings["lyric_position"], slot)
+                self.assertEqual((self.control.settings["lyric_x"], self.control.settings["lyric_y"]), point)
+                self.assertEqual([item.isChecked() for item in self.control.position_buttons],
+                                 [index == slot for index in range(6)])
         self.assertTrue(self.control.glass.paused, "Quick positioning resumed a paused capture")
+
+    def test_first_launch_places_bar_at_the_checked_bottom_center_preset(self):
+        c = self.control
+        bounds = self.app.primaryScreen().availableGeometry()
+        self.assertEqual(c.glass.x(), bounds.left() + (bounds.width() - c.glass.width()) // 2)
+        self.assertTrue(c.position_buttons[4].isChecked())
+        self.assertEqual(c.position_label.text(), "屏幕下方")
+        self.assertEqual(c.settings["lyric_y"], c.glass.y())
+        self.assertGreater(c.glass.geometry().center().y(), bounds.center().y())
+
+    def test_startup_restores_coordinates_and_clamps_disconnected_monitor_positions(self):
+        areas = (QRect(0, 40, 1600, 860), QRect(-1200, -200, 1200, 800))
+        monitors = [SimpleNamespace(availableGeometry=lambda rect=rect: rect) for rect in areas]
+        cases = ((-1150, -175, 0, -1150, -175, 1),
+                 (-1600, -300, None, -1200, -200, 1),
+                 (10 ** 30, 70, 5, 1020, 70, 0),
+                 (1900, 910, None, 1020, 820, 0))
+        for x, y, slot, expected_x, expected_y, monitor in cases:
+            with self.subTest(x=x, y=y), patch.object(native.QApplication, "screens", return_value=monitors):
+                settings = normalized(dict(lyric_x=x, lyric_y=y, lyric_position=slot))
+                control = native.Controls(settings, save=False, media=False)
+                try:
+                    self.assertEqual((control.glass.x(), control.glass.y()), (expected_x, expected_y))
+                    self.assertTrue(areas[monitor].contains(control.glass.geometry()))
+                    self.assertEqual([i for i, b in enumerate(control.position_buttons) if b.isChecked()],
+                                     [] if slot is None else [slot])
+                    label = "自定义位置" if slot is None else "屏幕" + control.position_buttons[slot].text()
+                    self.assertEqual(control.position_label.text(), label)
+                finally:
+                    control.glass.deleteLater()
+                    control.deleteLater()
+                    self.app.sendPostedEvents(None, QEvent.Type.DeferredDelete)
+
+    def test_drag_release_saves_custom_position_and_preset_exclusivity_recovers(self):
+        c, glass = self.control, self.control.glass
+        # A visible window is unnecessary for sending press/move/release events.
+        button = Qt.MouseButton.LeftButton
+        local = QPointF(40, 20)
+        origin = QPointF(glass.mapToGlobal(local.toPoint()))
+        def mouse(kind, global_position, pressed, buttons):
+            return QMouseEvent(kind, local, global_position, pressed, buttons, Qt.KeyboardModifier.NoModifier)
+
+        press = mouse(QEvent.Type.MouseButtonPress, origin, button, button)
+        release = mouse(QEvent.Type.MouseButtonRelease, origin, button, Qt.MouseButton.NoButton)
+        glass.mousePressEvent(press)
+        glass.mouseReleaseEvent(release)
+        self.assertEqual(c.settings["lyric_position"], 4)
+        glass.mousePressEvent(press)
+        destination = origin + QPointF(10, -32)
+        glass.mouseMoveEvent(mouse(QEvent.Type.MouseMove, destination, Qt.MouseButton.NoButton, button))
+        glass.mouseReleaseEvent(mouse(QEvent.Type.MouseButtonRelease, destination, button, Qt.MouseButton.NoButton))
+        self.assertIsNone(c.settings["lyric_position"])
+        self.assertEqual((c.settings["lyric_x"], c.settings["lyric_y"]), (glass.x(), glass.y()))
+        self.assertFalse(any(item.isChecked() for item in c.position_buttons))
+        for language in LANGUAGES:
+            self.language(language)
+            self.assertEqual(c.position_label.text(), translate(language, "自定义位置"))
+        c.position_buttons[1].click()
+        c.position_buttons[5].click()
+        self.assertEqual([i for i, b in enumerate(c.position_buttons) if b.isChecked()], [5])
+        self.assertEqual(c.settings["lyric_position"], 5)
+
+    def test_storefronts_are_localized_and_selection_rematches(self):
+        c = self.control
+        self.assertEqual(c.storefront.currentData(), "cn")
+        with patch.object(c, "request_lyrics") as search:
+            for language in LANGUAGES:
+                self.language(language)
+                self.assertEqual(
+                    {c.storefront.itemData(index): c.storefront.itemText(index) for index in range(c.storefront.count())},
+                    {store: translate(language, label) for store, label in STOREFRONTS.items()})
+            for storefront in ("jp", "kr", "gb", "sg", "tr"):
+                c.storefront.setCurrentIndex(c.storefront.findData(storefront))
+                self.assertEqual(c.settings["storefront"], storefront)
+            self.assertEqual(search.call_count, 5)
+            search.assert_called_with(force=True)
+
+    def test_changes_restart_single_shot_save_and_write_latest_values(self):
+        c = self.control
+        c.save_enabled = True
+        with TemporaryDirectory() as folder, patch.object(native, "APP_DIR", Path(folder)):
+            path = Path(folder) / "settings.json"
+            self.assertTrue(c.save_timer.isSingleShot())
+            self.assertEqual(c.save_timer.interval(), 500)
+            with patch("moonlyrics.windows.controls.atomic_write_text", wraps=native.controls.atomic_write_text) as write:
+                self.language("ja")
+                QTest.qWait(300)
+                self.assertTrue(c.save_timer.isActive())
+                c.fps.setCurrentIndex(c.fps.findData(120))
+                self.assertGreater(c.save_timer.remainingTime(), 350)
+                QTest.qWait(250)
+                self.assertFalse(path.exists())
+                QTest.qWait(300)
+                write.assert_called_once()
+            saved = normalized(json.loads(path.read_text(encoding="utf-8")))
+            self.assertEqual((saved["language"], saved["fps"]), ("ja", 120))
+            self.assertFalse(c.save_timer.isActive())
+
+    def test_close_flushes_pending_settings_synchronously(self):
+        c = self.control
+        c.save_enabled = True
+        with TemporaryDirectory() as folder, patch.object(native, "APP_DIR", Path(folder)), \
+                patch.object(self.app, "quit"):
+            c.change_lyric_offset(100)
+            self.assertTrue(c.save_timer.isActive())
+            path = Path(folder) / "settings.json"
+            self.assertFalse(path.exists())
+            c.close()
+            self.assertFalse(c.save_timer.isActive())
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["lyric_offset_ms"], 1100)
 
     def test_cache_clear_preserves_display_and_translates_async_feedback(self):
         document = Lyrics((LyricLine(1, "月光"), LyricLine(2, "별")), "酷狗", "Moon", "Luna")

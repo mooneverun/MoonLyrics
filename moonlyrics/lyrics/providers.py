@@ -387,10 +387,21 @@ class _LyricProviders:
                     if len(self.apple_records) >= 64:
                         self.apple_records.pop(next(iter(self.apple_records)))
                     self.apple_records[key] = record
-                chinese = lyrics.has_chinese(track.title + track.artist + track.album)
+                names = track.title + track.artist + track.album
+                japanese = storefront == "jp" or lyrics.has_japanese(names)
+                japanese_title = japanese and (lyrics.has_japanese(track.title) or lyrics.has_chinese(track.title))
+                chinese = lyrics.has_chinese(names) and not japanese
+                countries = ("hk", "tw", "kr") if chinese else ("kr", "jp", "hk", "tw")
+                if japanese:
+                    countries = ("jp", "us", "kr", "hk", "tw")
+
+                def chinese_alias(alias):
+                    return (not lyrics.has_japanese(alias.title + alias.artist)
+                            and lyrics.has_chinese(alias.title) and lyrics.has_chinese(alias.artist))
+
                 checked_korean = False
-                for country in (("hk", "tw", "kr") if chinese else ("kr", "hk", "tw")):
-                    if country == "tw" and any(lyrics.has_chinese(alias.title) and lyrics.has_chinese(alias.artist) for alias in aliases):
+                for country in countries:
+                    if country == "tw" and any(chinese_alias(alias) for alias in aliases):
                         continue
                     checked_korean |= country == "kr"
                     try:
@@ -411,8 +422,17 @@ class _LyricProviders:
                     except (lyrics.requests.RequestException, ValueError, TypeError, KeyError) as error:
                         self.failures.add("Apple localized names")
                         lyrics.LOG.info("Localized name lookup failed: country=%s error=%s", country, type(error).__name__)
-                    if any(lyrics.has_korean(alias.title + alias.artist)
-                           or checked_korean and lyrics.has_chinese(alias.title) and lyrics.has_chinese(alias.artist) for alias in aliases):
+                    if japanese:
+                        if japanese_title:
+                            if any(re.search(r"[A-Za-z]", alias.title) and not
+                                   (lyrics.has_japanese(alias.title) or lyrics.has_chinese(alias.title)
+                                    or lyrics.has_korean(alias.title)) for alias in aliases[1:]):
+                                break
+                        elif any(lyrics.has_japanese(alias.title + alias.artist)
+                                 or country == "jp" and lyrics.has_chinese(alias.title) for alias in aliases[1:]):
+                            break
+                    elif any(lyrics.has_japanese(alias.title + alias.artist) or lyrics.has_korean(alias.title + alias.artist)
+                             or checked_korean and chinese_alias(alias) for alias in aliases):
                         break
                 paired = self.album_cache.get((record.get("collectionId"), storefront), ())
                 for apple, source, _ in paired:

@@ -1,6 +1,7 @@
 """Settings controls, media transport, and playback synchronization."""
 
 import json
+import math
 
 from PyQt6.QtCore import QEvent, QPoint, Qt, QTimer
 from PyQt6.QtGui import QAction
@@ -12,13 +13,19 @@ from ..playback import LyricClock, PlaybackSnapshot, STATUS_LABELS, format_time
 from ..settings_content import POSITION_LABELS, SHORT_MODES
 from ..settings_icons import settings_icon
 from ..settings_ui import SettingsWindow, media_icon
-from ..styles import APPEARANCE_MODES, DEFAULTS, LIMITS, LYRIC_SOURCES, PRESETS, lyric_offset_seconds
+from ..storage import atomic_write_text
+from ..styles import APPEARANCE_MODES, DEFAULTS, LIMITS, LYRIC_SOURCES, PRESETS, STOREFRONTS, lyric_offset_seconds
 
 
 class Controls(SettingsWindow):
     def __init__(self, settings, save=True, media=True):
         super().__init__()
         self.settings, self.save_enabled = settings, save
+        self.save_timer = QTimer(self)
+        self.save_timer.setSingleShot(True)
+        self.save_timer.setInterval(500)
+        self.save_timer.setTimerType(Qt.TimerType.PreciseTimer)
+        self.save_timer.timeout.connect(self.save_settings)
         self.setWindowTitle("MoonLyrics · 月光歌词设置")
         self.glass = windows.GlassWindow(settings)
         self.glass.failed.connect(self.failed)
@@ -48,11 +55,13 @@ class Controls(SettingsWindow):
         self.sample_timer = QTimer(self)
         self.sample_timer.timeout.connect(lambda: self.sample(render=self.isVisible()))
         self.sample_timer.start(1000)
-        screen = QApplication.primaryScreen().availableGeometry()
-        self.glass.move(screen.center().x() - settings["width"] // 2, screen.top() + 160)
+        primary = QApplication.primaryScreen()
+        screen = primary.availableGeometry()
+        self.restore_lyric_position(primary)
         self.resize(min(624, screen.width() - 60), min(992, screen.height() - 80))
         self.move(screen.left() + 40, max(screen.top() + 20, screen.bottom() - self.height() - 30))
         self.glass.settings_requested.connect(self.restore_settings)
+        self.glass.position_changed.connect(self.lyric_dragged)
         self.media_timer = QTimer(self); self.media_timer.timeout.connect(self.advance_display)
         self.media_timer.setTimerType(Qt.TimerType.PreciseTimer)
         self.next_settings_refresh = 0.
@@ -92,15 +101,19 @@ class Controls(SettingsWindow):
 
     def language_changed(self):
         self.settings["language"] = self.language.currentData()
+        self.schedule_save()
         self.retranslate_ui()
 
     def font_changed(self, font):
         self.settings["lyric_font"] = font.family()
+        self.schedule_save()
         self.glass.view.lyric_image_key = None
         self.glass.view.update()
+        self.update_playback_display(update_settings=False)
 
     def appearance_changed(self):
         self.settings["appearance_mode"] = self.appearance.currentData()
+        self.schedule_save()
         for mode, button in self.appearance_buttons.items():
             button.setChecked(mode == self.settings["appearance_mode"])
         self.glass.view.update_appearance()
@@ -125,8 +138,7 @@ class Controls(SettingsWindow):
             button.setText(self.ui_text(SHORT_MODES[mode]))
         group=self.appearance_buttons['day'].parentWidget()
         group.setFixedWidth(max(252,sum(button.sizeHint().width() for button in self.appearance_buttons.values())+16))
-        choices = [(self.storefront, dict(tr="土耳其", cn="中国大陆", hk="香港", tw="台湾", us="美国")),
-                   (self.appearance, APPEARANCE_MODES)]
+        choices = [(self.storefront, STOREFRONTS), (self.appearance, APPEARANCE_MODES)]
         choices += [(choice, LYRIC_SOURCES) for choice in self.source_choices]
         for combo, labels in choices:
             blocked = combo.blockSignals(True)
@@ -142,6 +154,7 @@ class Controls(SettingsWindow):
         self.sync_appearance()
         self.cache_status.setText(self.ui_text(getattr(self, "cache_message", "成功匹配的歌词会自动缓存，下次播放直接读取。")))
         self.lyric_timing.setText(self.offset_label())
+        self.sync_lyric_position()
         self.set_lyrics_status(self.lyrics_message)
         document = self.glass.view.lyrics
         if document is not None:
@@ -226,17 +239,74 @@ class Controls(SettingsWindow):
         message = translate_message(self.settings["language"], self.error or self.runtime_message)
         self.status.setText(self.ui_text("已停止刷新：{message}", message=message) if self.error else message)
 
-    def place_lyrics(self, position):
-        screen = QApplication.screenAt(self.glass.frameGeometry().center()) or self.glass.screen()
+    def restore_lyric_position(self, primary):
+        x, y = self.settings.get("lyric_x"), self.settings.get("lyric_y")
+        if x is None or y is None:
+            self.place_lyrics(4, screen=primary)
+            return
+        center_x, center_y = x + (self.glass.width() - 1) // 2, y + (self.glass.height() - 1) // 2
+        screens = QApplication.screens() or [primary]
+        # Compare as Python ints so even corrupted, oversized coordinates can be clamped.
+        def distance(bounds, px, py):
+            dx = max(bounds.left() - px, 0, px - bounds.right())
+            dy = max(bounds.top() - py, 0, py - bounds.bottom())
+            return dx * dx + dy * dy
+
+        def screen_distance(bounds):
+            center = distance(bounds, center_x, center_y)
+            origin = distance(bounds, x, y)
+            return center != 0, origin != 0, center, origin
+
+        bounds = min((screen.availableGeometry() for screen in screens), key=screen_distance)
+        self.glass.fit_position(x, y, bounds)
+        self.remember_lyric_position(self.settings.get("lyric_position"))
+
+    def place_lyrics(self, position, *, screen=None):
+        screen = screen or self.lyric_screen()
         bounds = screen.availableGeometry()
-        space_x, space_y = max(0, bounds.width() - self.glass.width()), max(0, bounds.height() - self.glass.height())
+        space_x = max(0, bounds.width() - self.settings["width"])
+        space_y = max(0, bounds.height() - self.settings["height"])
         margin_x, margin_y = min(24, space_x // 2), min(24, space_y // 2)
         x = (margin_x, space_x // 2, space_x - margin_x)[position % 3]
         y = (margin_y, space_y - margin_y)[position // 3]
-        self.glass.move(bounds.left() + x, bounds.top() + y)
+        self.glass.fit_position(bounds.left() + x, bounds.top() + y, bounds)
         self.glass.ensure_topmost(force=True)
-        for slot,button in enumerate(self.position_buttons):button.setChecked(slot==position)
-        self.position_label.setText(self.ui_text('屏幕{position}',position=self.ui_text(POSITION_LABELS[position])))
+        self.remember_lyric_position(position)
+
+    def lyric_screen(self):
+        return (QApplication.screenAt(self.glass.frameGeometry().center())
+                or self.glass.screen() or QApplication.primaryScreen())
+
+    def lyric_size_changed(self, field, value):
+        self.settings[field] = value
+        position = self.settings.get("lyric_position")
+        if position is None:
+            self.glass.fit_position(self.glass.x(), self.glass.y(), self.lyric_screen().availableGeometry())
+            self.remember_lyric_position(None)
+        else:
+            self.place_lyrics(position)
+        self.schedule_save()
+        self.glass.refresh()
+        self.update_playback_display(update_settings=False)
+
+    def lyric_dragged(self, x, y):
+        self.remember_lyric_position(None, x=x, y=y)
+
+    def remember_lyric_position(self, position, *, x=None, y=None):
+        self.settings.update(lyric_position=position, lyric_x=self.glass.x() if x is None else x,
+                             lyric_y=self.glass.y() if y is None else y)
+        self.sync_lyric_position()
+        self.schedule_save()
+
+    def sync_lyric_position(self):
+        position = self.settings.get("lyric_position")
+        for slot, button in enumerate(self.position_buttons):
+            button.setAutoExclusive(False)
+            button.setChecked(slot == position)
+            button.setAutoExclusive(True)
+        label = (self.ui_text("自定义位置") if position is None
+                 else self.ui_text("屏幕{position}", position=self.ui_text(POSITION_LABELS[position])))
+        self.position_label.setText(label)
         self.update_ui_icons()
 
     def minimize_settings(self):
@@ -272,7 +342,6 @@ class Controls(SettingsWindow):
         was_active = self.glass.playback_active
         self.glass.playback_active = snapshot.status == "playing"
         self.glass.update_refresh_schedule(wake=self.glass.playback_active and not was_active)
-        self.update_animation_schedule()
         self.render_media_controls()
         self.lyric_clock.update(snapshot)
         self.update_track_labels()
@@ -284,6 +353,7 @@ class Controls(SettingsWindow):
 
     def storefront_changed(self):
         self.settings["storefront"] = self.storefront.currentData()
+        self.schedule_save()
         self.request_lyrics(force=True)
 
     def source_order_changed(self, position):
@@ -295,6 +365,7 @@ class Controls(SettingsWindow):
         else:
             order[position] = selected
         self.settings["lyric_source_order"] = tuple(order)
+        self.schedule_save()
         for choice, source in zip(self.source_choices, order):
             blocked = choice.blockSignals(True)
             choice.setCurrentIndex(choice.findData(source))
@@ -324,6 +395,7 @@ class Controls(SettingsWindow):
         self.lyric_duration = snapshot.duration if snapshot.duration > 0 else (self.lyric_duration if self.lyric_key[-1] else 0.)
         self.lyric_request += 1
         self.glass.view.set_lyrics(None)
+        self.update_animation_schedule()
         valid = self.lyric_key[-1]
         self.retry_lyrics.setEnabled(valid and self.lyrics_worker is not None)
         self.lyrics_status.setToolTip("")
@@ -351,6 +423,7 @@ class Controls(SettingsWindow):
     def change_lyric_offset(self, delta):
         lo, hi = LIMITS["lyric_offset_ms"]
         self.settings["lyric_offset_ms"] = max(lo, min(hi, self.settings["lyric_offset_ms"] + delta))
+        self.schedule_save()
         self.lyric_timing.setText(self.offset_label())
         self.update_playback_display()
 
@@ -358,7 +431,14 @@ class Controls(SettingsWindow):
         if self.playback.status != "playing":
             self.media_timer.stop()
             return
-        interval = max(33, round(1000/self.settings["fps"]))
+        interval = 100
+        delay = self.glass.view.lyric_animation_delay()
+        rate = self.playback.rate
+        if delay == 0 and rate > 0:
+            interval = max(8, round(1000 / self.settings["fps"]))
+        elif delay is not None and rate > 0:
+            # Allow for the lyric clock's small forward correction when waking for a cue.
+            interval = min(interval, max(1, math.ceil(1000 * delay / (1.15 * rate))))
         if not self.media_timer.isActive() or self.media_timer.interval() != interval:
             self.media_timer.start(interval)
 
@@ -374,6 +454,7 @@ class Controls(SettingsWindow):
         offset = lyric_offset_seconds(self.settings)
         self.glass.view.set_lyric_time(self.lyric_clock.position_at() + offset,
                                       snapshot.duration + offset if snapshot.duration > 0 else None)
+        self.update_animation_schedule()
         if not update_settings and self.glass.view.lyrics is not None:
             return
         position = snapshot.position_at()
@@ -390,6 +471,7 @@ class Controls(SettingsWindow):
 
     def fps_changed(self):
         self.settings["fps"] = self.fps.currentData()
+        self.schedule_save()
         self.glass.update_refresh_schedule(wake=True)
         self.update_animation_schedule()
 
@@ -444,8 +526,20 @@ class Controls(SettingsWindow):
         self.timing.setText(self.ui_text("桌面取样  {capture_ms:.2f} ms / 帧     GPU 材质绘制  {gpu}", capture_ms=view.capture_ms, gpu=gpu))
         self.hardware.setText(self.ui_text("显卡：{renderer}", renderer=self.ui_text(view.renderer)))
 
+    def schedule_save(self):
+        if self.save_enabled and not self.closing:
+            self.save_timer.start()
+
+    def save_settings(self):
+        if self.save_enabled:
+            try:
+                atomic_write_text(windows.APP_DIR / "settings.json", json.dumps(self.settings, ensure_ascii=False))
+            except OSError:
+                windows.LOG.exception("Settings save failed")
+
     def closeEvent(self, event):
         self.closing = True
+        self.save_timer.stop()
         self.render_media_controls()
         self.lyric_debounce.stop()
         readers = [reader for reader in (self.media_reader, self.lyrics_worker) if reader is not None]
@@ -458,11 +552,6 @@ class Controls(SettingsWindow):
         self.media_timer.stop()
         self.sample_timer.stop()
         self.glass.close()
-        if self.save_enabled:
-            try:
-                windows.APP_DIR.mkdir(parents=True, exist_ok=True)
-                (windows.APP_DIR / "settings.json").write_text(json.dumps(self.settings), encoding="utf-8")
-            except OSError:
-                windows.LOG.exception("Settings save failed")
+        self.save_settings()
         super().closeEvent(event)
         QApplication.instance().quit()

@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import QApplication
 
 from .. import windows
 from ..glass_material import GLASS, LENS, background_tone, sample_background
-from ..lyric_paint import lyric_font, lyric_layer, lyric_pan
+from ..lyric_paint import lyric_font, lyric_layer, lyric_pan, lyric_pan_window
 
 
 VERTEX = """#version 330 core
@@ -144,6 +144,20 @@ class GlassView(QOpenGLWidget):
         if abs(scroll - self.scroll_position) > 1e-7 or pan != self.pan_position:
             self.scroll_position, self.pan_position = scroll, pan
             self.update()
+
+    def lyric_animation_delay(self):
+        """Seconds until the next scroll or pan, with zero during motion."""
+        document, index, position = self.lyrics, self.lyric_index, self.lyric_time
+        if document is None or (self.lyric_end_time is not None and position >= self.lyric_end_time):
+            return None
+        starts = []
+        span = document.scroll_span(index)
+        if span > 0:
+            starts.append(document.lines[index + 1].time - span)
+        pan = lyric_pan_window(document, index, self.lyric_width(), self.settings["lyric_font"], self.lyric_end_time)
+        if pan is not None and position < pan[1]:
+            starts.append(pan[0])
+        return max(0., min(starts) - position) if starts else None
 
     def initializeGL(self):
         try:

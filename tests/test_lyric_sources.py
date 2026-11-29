@@ -502,3 +502,43 @@ class AnonymousSourceTests(TestCase):
         document, _ = self.finder.find(track)
         self.assertIsNotNone(document)
         self.assertEqual(self.finder._json.call_args.kwargs["country"], "kr")
+
+    def test_japanese_lookup_recovers_the_verified_catalog_title_from_english(self):
+        track = Track("Racing into the Night", "YOASOBI", duration=261)
+        record = lambda identifier, title, seconds=261: dict(
+            kind="song", trackId=identifier, trackName=title, artistName=track.artist, trackTimeMillis=seconds * 1000)
+        calls = []
+
+        def response(url, **params):
+            country = params["country"]
+            if url.endswith("/search"):
+                return dict(results=[record(12, track.title)])
+            calls.append(country)
+            if country == "jp":
+                return dict(results=[record(99, "知らない曲"), record(12, "別のバージョン", 271),
+                                     record(12, "夜に駆ける")])
+            return dict(results=[])
+
+        self.finder._json = Mock(side_effect=response)
+        for storefront, expected in (("cn", ["kr", "jp"]), ("jp", ["jp"])):
+            with self.subTest(storefront=storefront):
+                calls.clear()
+                aliases = self.finder._aliases(track, storefront)
+                self.assertEqual([alias.title for alias in aliases], [track.title, "夜に駆ける"])
+                self.assertEqual(calls, expected)
+
+    def test_kana_title_prioritizes_japan_then_recovers_the_english_title(self):
+        track = Track("夜に駆ける", "YOASOBI", duration=261)
+        calls = []
+
+        def response(url, **params):
+            country = params["country"]
+            if url.endswith("/lookup"):
+                calls.append(country)
+            title = "Racing into the Night" if url.endswith("/lookup") and country == "us" else track.title
+            return dict(results=[dict(kind="song", trackId=12, trackName=title, artistName=track.artist, trackTimeMillis=261000)])
+
+        self.finder._json = Mock(side_effect=response)
+        aliases = self.finder._aliases(track, "gb")
+        self.assertEqual([alias.title for alias in aliases], [track.title, "Racing into the Night"])
+        self.assertEqual(calls, ["jp", "us"])
