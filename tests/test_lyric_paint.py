@@ -6,8 +6,8 @@ if sys.platform == "win32":
     from PIL import Image, ImageStat
     from PyQt6.QtGui import QFont, QFontDatabase, QFontInfo, QImage
     from PyQt6.QtWidgets import QApplication
-    from moonlyrics.lyric_paint import load_bundled_font, lyric_font, lyric_layer, lyric_pan
-    from moonlyrics.lyrics import Lyrics, LyricLine
+    from moonlyrics.lyric_paint import load_bundled_font, lyric_font, lyric_layer, lyric_pan, text_width, word_sweep_x
+    from moonlyrics.lyrics import Lyrics, LyricLine, LyricWord
     from moonlyrics.styles import DEFAULTS
 
 
@@ -19,10 +19,11 @@ class LyricPaintTests(unittest.TestCase):
         cls.app.setQuitOnLastWindowClosed(False)
         cls.family = DEFAULTS["lyric_font"]
 
-    def rendered(self, document, position, width=580, height=80, dpr=1., family=None):
+    def rendered(self, document, position, width=580, height=80, dpr=1., family=None, font_size=None):
         family = family or self.family
         layer = lyric_layer(document, document.scroll_at(position), width, height, dpr, False,
-                            family, lyric_pan(document, position, width, family))
+                            family, lyric_pan(document, position, width, family, font_size=font_size),
+                            position=position, font_size=font_size)
         rgba = layer.convertToFormat(QImage.Format.Format_RGBA8888)
         return Image.frombytes("RGBA", (rgba.width(), rgba.height()), rgba.bits().asstring(rgba.sizeInBytes()))
 
@@ -103,6 +104,29 @@ class LyricPaintTests(unittest.TestCase):
         self.assertEqual(self.rendered(document, 2).tobytes(), self.rendered(document, 7).tobytes())
         self.assertNotEqual(self.rendered(document, 2).tobytes(),
                             self.rendered(document, 2, family="Consolas").tobytes())
+
+    def test_font_size_changes_rendered_width_and_long_line_pan(self):
+        document = Lyrics((LyricLine(1, "MMMMMMMMMMMM"),))
+        small = self.rendered(document, 2, family="Consolas", font_size=16).getchannel("A").getbbox()
+        large = self.rendered(document, 2, family="Consolas", font_size=48).getchannel("A").getbbox()
+        self.assertGreater(large[2] - large[0], 2 * (small[2] - small[0]))
+        self.assertEqual(lyric_pan(document, 3, 320, "Consolas", font_size=16), (0, 0.))
+        self.assertGreater(lyric_pan(document, 3, 320, "Consolas", font_size=48)[1], 0.)
+
+    def test_word_highlight_sweeps_left_to_right_and_holds_during_gaps(self):
+        line = LyricLine(1, "MMMMMMMM", (LyricWord(1., 3., "MMMM"), LyricWord(4., 6., "MMMM")))
+        document = Lyrics((line,))
+        family = "Consolas"
+        unsung, first, gap, full = [self.rendered(document, position, family=family)
+                                   for position in (1., 2., 3.5, 6.)]
+        self.assertEqual(unsung.crop((290, 0, 580, 80)).tobytes(), first.crop((290, 0, 580, 80)).tobytes())
+        self.assertNotEqual(unsung.crop((0, 0, 290, 80)).tobytes(), first.crop((0, 0, 290, 80)).tobytes())
+        self.assertEqual(self.rendered(document, 3., family=family).tobytes(), gap.tobytes())
+        self.assertGreater(full.getchannel("A").crop((290, 0, 580, 80)).getextrema()[1],
+                           first.getchannel("A").crop((290, 0, 580, 80)).getextrema()[1])
+        half = text_width("MMMM", family)
+        self.assertAlmostEqual(word_sweep_x(line, 2., family), half / 2)
+        self.assertAlmostEqual(word_sweep_x(line, 3.5, family), half)
 
 
 if __name__ == "__main__":

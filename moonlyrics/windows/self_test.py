@@ -84,7 +84,7 @@ def self_test(app, control, report_path, preview_path):
         assert "SIL OPEN FONT LICENSE" in (Path(__file__).resolve().parents[2] / "assets" / "NotoSansSC-OFL.txt").read_text(encoding="utf-8")
         result["bundled_default_font"] = dict(family=default_font.family(), weight=default_font.weight(), license_included=True)
         assert [control.appearance.itemData(i) for i in range(control.appearance.count())] == list(APPEARANCE_MODES)
-        assert set(control.sliders) == {"width", "height"}
+        assert set(control.sliders) == {"width", "height", "lyric_font_size"}
         migrated = normalized(dict(transparency_level=47, transparency_scale=100, width=640, lyric_font="Segoe UI"))
         assert migrated["appearance_mode"] == "system" and migrated["width"] == 640 and migrated["lyric_font"] == "Segoe UI"
         assert "transparency_level" not in migrated

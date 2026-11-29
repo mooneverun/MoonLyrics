@@ -18,7 +18,7 @@ if sys.platform == "win32":
     from PyQt6.QtTest import QTest
     from PyQt6.QtWidgets import QApplication, QStyle, QStyleOptionComboBox
     from moonlyrics import windows as native
-    from moonlyrics.lyrics import Lyrics, LyricLine
+    from moonlyrics.lyrics import CandidateChoice, Lyrics, LyricLine
     from moonlyrics.playback import PlaybackSnapshot
 
 
@@ -232,12 +232,85 @@ class SettingsControlsTests(unittest.TestCase):
             self.language(language)
             self.app.processEvents()
             self.assertLessEqual(self.control.scroll.widget().width(), self.control.scroll.viewport().width())
+            self.assertEqual(self.control.pick_lyrics.text(), translate(language, "选择歌词"))
+            self.assertEqual(self.control.sliders["lyric_font_size"].accessibleName(), translate(language, "歌词字号"))
             for choice in self.control.source_choices:
                 option = QStyleOptionComboBox(); choice.initStyleOption(option)
                 rect = choice.style().subControlRect(QStyle.ComplexControl.CC_ComboBox, option,
                                                      QStyle.SubControl.SC_ComboBoxEditField, choice)
                 self.assertGreaterEqual(rect.width(), choice.fontMetrics().horizontalAdvance(choice.currentText()),
                                         f"{language}: {choice.currentText()} is clipped")
+
+    def test_size_slider_updates_repaints_saves_and_keeps_window_dimensions(self):
+        c = self.control
+        slider = c.sliders["lyric_font_size"]
+        self.assertEqual((slider.minimum(), slider.value(), slider.maximum()), (16, 26, 48))
+        c.glass.view.lyric_image_key = object()
+        dimensions = c.glass.size()
+        with patch.object(c, "schedule_save") as save, patch.object(c.glass.view, "update") as repaint:
+            slider.setValue(42)
+        self.assertEqual(c.settings["lyric_font_size"], 42)
+        self.assertEqual(c.glass.size(), dimensions)
+        self.assertIsNone(c.glass.view.lyric_image_key)
+        save.assert_called_once()
+        repaint.assert_called()
+
+    def test_picker_search_apply_and_live_retranslation(self):
+        c = self.control
+        worker = c.lyrics_worker = Mock()
+        self.assertFalse(c.pick_lyrics.isEnabled())
+        c.set_playback(PlaybackSnapshot(status="paused", title="Moon", artist="Luna", duration=120))
+        self.assertTrue(c.pick_lyrics.isEnabled())
+        choice = CandidateChoice("qq", "QQ音乐", "qq01", "Moon", "Luna", "Album", 120., "selected")
+        c.accept_candidates(c.lyric_request, [choice])
+        c.pick_lyrics.click()
+        dialog = c.lyric_dialog
+        self.assertEqual(dialog.keyword.text(), "Luna Moon")
+        self.assertIn("Album · 2:00", dialog.candidates.item(0).text())
+        for language in LANGUAGES:
+            self.language(language)
+            self.assertEqual(dialog.windowTitle(), translate(language, "选择歌词"))
+            self.assertIn(translate(language, "当前已选"), dialog.candidates.item(0).text())
+        c.appearance_buttons["day"].click()
+        day = dialog.styleSheet()
+        c.appearance_buttons["night"].click()
+        self.assertNotEqual(dialog.styleSheet(), day)
+        dialog.keyword.setText("alternate keyword")
+        dialog.search_button.click()
+        worker.search_manual.assert_called_once_with(c.lyric_request, "alternate keyword", c.settings["lyric_source_order"])
+        self.assertFalse(dialog.apply_button.isEnabled())
+        c.accept_candidates(c.lyric_request - 1, [])
+        self.assertTrue(dialog.busy)
+        c.accept_candidates(c.lyric_request, [choice])
+        dialog.candidates.itemDoubleClicked.emit(dialog.candidates.item(0))
+        worker.select_candidate.assert_called_once()
+        self.assertEqual(worker.select_candidate.call_args.args[-1], choice)
+        document = Lyrics((LyricLine(1, "Moon"), LyricLine(2, "Light")), "QQ音乐", "Moon", "Luna")
+        c.accept_lyrics(c.lyric_request, document, "已应用所选歌词")
+        self.assertIs(c.glass.view.lyrics, document)
+        self.assertIsNone(c.lyric_dialog)
+
+    def test_picker_import_failure_preserves_playing_lyrics_and_stale_results_are_ignored(self):
+        c = self.control
+        worker = c.lyrics_worker = Mock()
+        c.set_playback(PlaybackSnapshot(status="paused", title="Moon", artist="Luna", duration=120))
+        original = Lyrics((LyricLine(1, "Original"), LyricLine(2, "Lyrics")), "LRCLIB")
+        c.accept_lyrics(c.lyric_request, original, "已匹配")
+        c.open_lyric_picker()
+        dialog = c.lyric_dialog
+        with patch("moonlyrics.lyric_picker.QFileDialog.getOpenFileName", return_value=("moon.krc", "")) as file_dialog:
+            dialog.import_button.click()
+        self.assertIn("*.lrc *.yrc *.krc", file_dialog.call_args.args[-1])
+        self.assertEqual(worker.import_local.call_args.args[-1], "moon.krc")
+        c.accept_lyrics(c.lyric_request, None, "文件中没有可用的同步歌词")
+        self.assertIs(c.glass.view.lyrics, original)
+        self.assertFalse(dialog.busy)
+        dialog.file_selected.emit("other.lrc")
+        old = c.lyric_request
+        c.set_playback(PlaybackSnapshot(status="paused", title="Other", artist="Luna", duration=120))
+        self.assertIsNone(c.lyric_dialog)
+        c.accept_lyrics(old, original, "已导入本地歌词")
+        self.assertIsNone(c.glass.view.lyrics)
 
     def test_width_keyboard_drag_units_and_boundaries_are_ten_pixels(self):
         slider = self.control.sliders["width"]

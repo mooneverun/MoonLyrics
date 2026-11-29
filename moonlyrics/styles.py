@@ -13,9 +13,9 @@ STOREFRONTS = {
 }
 FPS_OPTIONS = (15, 30, 60, 120)
 DEFAULTS = dict(appearance_mode="system", width=580, height=80, fps=30, storefront="cn", language="zh_CN", lyric_offset_ms=1000, lyric_timing_version=1,
-                lyric_source_order=tuple(LYRIC_SOURCES)[:3], lyric_font="Noto Sans SC Black",
+                lyric_source_order=tuple(LYRIC_SOURCES)[:3], lyric_font="Noto Sans SC Black", lyric_font_size=26,
                 lyric_x=None, lyric_y=None, lyric_position=None)
-LIMITS = dict(width=(320, 960), height=(80, 240), lyric_offset_ms=(-3000, 3000))
+LIMITS = dict(width=(320, 960), height=(80, 240), lyric_offset_ms=(-3000, 3000), lyric_font_size=(16, 48))
 
 
 def normalized_source_order(value):
@@ -32,7 +32,7 @@ def normalized(values):
         return result
     for key, (lo, hi) in LIMITS.items():
         value = values.get(key, result[key])
-        if isinstance(value, (int, float)) and math.isfinite(value):
+        if type(value) is int or isinstance(value, float) and math.isfinite(value):
             result[key] = max(lo, min(hi, int(value)))
     # Upgrade the old zero default once; preserve manual values and an explicit new zero.
     if values.get("lyric_timing_version") != 1 and values.get("lyric_offset_ms") == 0:

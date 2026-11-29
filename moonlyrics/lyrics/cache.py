@@ -7,10 +7,37 @@ import math
 import unicodedata
 
 from .. import lyrics
+from .parser import MAX_LINES, MAX_TEXT, MAX_TIME, MAX_WORDS
 
 
 CACHE_LIMIT, CACHE_BYTES, CACHE_AGE = 500, 20 * 1024 * 1024, 30 * 86400
-MATCHER_CACHE_VERSION = 2
+MATCHER_CACHE_VERSION = 3
+MAX_ENTRY_BYTES = 10 * 1024 * 1024
+
+
+def _valid_time(value):
+    return type(value) in (int, float) and 0 <= value <= MAX_TIME
+
+
+def _cached_words(data):
+    if not isinstance(data, list) or len(data) > MAX_WORDS:
+        raise ValueError("Invalid cached word list")
+    words = []
+    for word in data:
+        if (not isinstance(word, list) or len(word) != 3
+                or not _valid_time(word[0]) or not _valid_time(word[1]) or word[0] > word[1]
+                or not isinstance(word[2], str) or not 0 < len(word[2]) <= MAX_TEXT
+                or words and word[0] < words[-1].start):
+            raise ValueError("Invalid cached lyric word")
+        words.append(lyrics.LyricWord(*word))
+    return tuple(words)
+
+
+def _cache_line(line):
+    fields = [line.time, line.text]
+    if line.words:
+        fields.append([(word.start, word.end, word.text) for word in line.words])
+    return fields
 
 
 class _LyricsCache:
@@ -32,26 +59,28 @@ class _LyricsCache:
             with closing(lyrics.sqlite3.connect(self.cache_path, timeout=.1)) as db, db:
                 db.execute("PRAGMA cache_size=-256")
                 row = db.execute("SELECT duration, data FROM lyrics WHERE identity=? AND ABS(duration-?)<=0.25 "
-                                 "AND saved>=? AND length(CAST(data AS BLOB))<=1000000 "
+                                 "AND saved>=? AND length(CAST(data AS BLOB))<=? "
                                  "ORDER BY ABS(duration-?) LIMIT 1",
                                  (self._cache_key(track, storefront, order), track.duration,
-                                  lyrics.time.time() - lyrics.CACHE_AGE, track.duration)).fetchone()
+                                  lyrics.time.time() - lyrics.CACHE_AGE, MAX_ENTRY_BYTES, track.duration)).fetchone()
                 if row is None:
                     return None
                 data = json.loads(row[1])
-                if (not isinstance(data, dict) or data.get("source") not in ("酷狗", "LRCLIB", "网易云音乐", "QQ音乐")
+                if (not isinstance(data, dict) or data.get("source") not in ("酷狗", "LRCLIB", "网易云音乐", "QQ音乐", "本地歌词")
                         or any(not isinstance(data.get(key), str) or not 0 < len(data[key]) <= 1024
                                for key in ("title", "artist"))
-                        or not isinstance(data.get("lines"), list) or not 2 <= len(data["lines"]) <= 8000):
+                        or not isinstance(data.get("lines"), list) or not 2 <= len(data["lines"]) <= MAX_LINES):
                     return None
                 lines = []
                 for line in data["lines"]:
-                    if (not isinstance(line, list) or len(line) != 2 or type(line[0]) not in (int, float)
-                            or not math.isfinite(line[0]) or not 0 <= line[0] <= 8 * 3600
-                            or not isinstance(line[1], str) or len(line[1]) > 16000
+                    if (not isinstance(line, list) or len(line) not in (2, 3) or not _valid_time(line[0])
+                            or not isinstance(line[1], str) or len(line[1]) > MAX_TEXT
                             or lines and line[0] <= lines[-1].time):
                         return None
-                    lines.append(lyrics.LyricLine(line[0], line[1]))
+                    words = _cached_words(line[2]) if len(line) == 3 else ()
+                    if words and "".join(word.text for word in words) != line[1]:
+                        return None
+                    lines.append(lyrics.LyricLine(line[0], line[1], words))
                 if sum(bool(line.text.strip()) and line.time <= track.duration + 5 for line in lines) < 2:
                     return None
                 db.execute("UPDATE lyrics SET used=? WHERE identity=? AND duration=?",
@@ -66,9 +95,9 @@ class _LyricsCache:
             return
         try:
             data = json.dumps(dict(source=document.source, title=document.title, artist=document.artist,
-                                   lines=[(line.time, line.text) for line in document.lines], selected=selected),
-                              ensure_ascii=False, allow_nan=False)
-            if len(data.encode("utf-8")) > 1_000_000:
+                                   lines=[_cache_line(line) for line in document.lines], selected=selected),
+                              ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+            if len(data.encode("utf-8")) > MAX_ENTRY_BYTES:
                 return
             self.cache_path.parent.mkdir(parents=True, exist_ok=True)
             with closing(lyrics.sqlite3.connect(self.cache_path, timeout=.1)) as db, db:

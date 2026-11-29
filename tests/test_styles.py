@@ -47,6 +47,15 @@ class StyleTests(unittest.TestCase):
         for value in (None, [], 42, "", " ", "bad\x00font", "bad\nfont", "x" * 129):
             self.assertEqual(normalized(dict(lyric_font=value))["lyric_font"], DEFAULTS["lyric_font"])
 
+    def test_lyric_font_size_defaults_clamps_and_round_trips(self):
+        self.assertEqual(normalized({})["lyric_font_size"], 26)
+        for value, size in ((0, 16), (16, 16), (37.9, 37), (48, 48), (90, 48), (10**400, 48)):
+            settings = normalized(dict(lyric_font_size=value))
+            self.assertEqual(settings["lyric_font_size"], size)
+            self.assertEqual(normalized(json.loads(json.dumps(settings))), settings)
+        for value in (None, True, "32", float("inf"), float("nan")):
+            self.assertEqual(normalized(dict(lyric_font_size=value))["lyric_font_size"], 26)
+
     def test_all_sources_default_to_one_second_and_allow_adjustment_and_reset(self):
         from moonlyrics.lyrics import Lyrics, LyricLine
         document = Lyrics((LyricLine(1, "月光"), LyricLine(2, "落下")))

@@ -145,7 +145,8 @@ class FinderTests(TestCase):
         bad = "[00:00.00]暂无歌词"
         self.finder._json = Mock(side_effect=[dict(status=200, candidates=[dict(id=str(i), accesskey="test",
             song=track.title, singer=track.artist, duration=100000) for i in (1, 2)]),
-            dict(content=base64.b64encode(bad.encode()).decode()), dict(content=base64.b64encode(SAMPLE.encode()).decode())])
+            dict(content=""), dict(content=base64.b64encode(bad.encode()).decode()), dict(content=""),
+            dict(content=base64.b64encode(SAMPLE.encode()).decode())])
         self.assertEqual(len(self.finder._kugou([track]).lines), len(parse_lrc(SAMPLE)))
         self.assertEqual(self.finder._json.call_args.kwargs["id"], "2")
         self.finder._json = Mock(return_value=[dict(trackName=track.title, artistName=track.artist,
@@ -210,7 +211,8 @@ class FinderTests(TestCase):
     def test_bad_first_download_does_not_hide_a_valid_second_candidate(self):
         track = Track("月光", "歌手", duration=100)
         candidates = [dict(id=str(i), accesskey="test", song="月光", singer="歌手", duration=100000) for i in range(2)]
-        self.finder._json = Mock(side_effect=[dict(status=200, candidates=candidates), dict(content="not-base64!"),
+        self.finder._json = Mock(side_effect=[dict(status=200, candidates=candidates),
+                                             dict(content=""), dict(content="not-base64!"), dict(content=""),
                                              dict(content=base64.b64encode(SAMPLE.encode()).decode())])
         self.finder._lrclib = Mock(return_value=None)
         self.finder._aliases = Mock(return_value=[track])

@@ -65,15 +65,18 @@ class SettingsGlassTests(unittest.TestCase):
         from PyQt6.QtCore import QPoint
         from PyQt6.QtWidgets import QFrame
         c=self.control;c.resize(624,992);c.move(-30000,-30000);c.show();self.app.processEvents()
-        expected=[(c.title_bar,0,0,624,80),(c.findChild(QFrame,'appearanceSegment'),346,88,252,42),
-                  (c.findChild(QFrame,'nowPlayingCard'),26,170,572,155),
-                  (c.font_choice,348,683,250,38),(c.sliders['width'],130,735,394,21),
-                  (c.sliders['height'],130,770,394,21),(c.fps,475,884,123,38)]
+        scrollbar = c.scroll.width() - c.scroll.viewport().width()
+        expected=[(c.title_bar,0,0,624,80),(c.findChild(QFrame,'appearanceSegment'),346-scrollbar,88,252,42),
+                  (c.findChild(QFrame,'nowPlayingCard'),26,170,572-scrollbar,155),
+                  (c.font_choice,348-scrollbar,683,250,38),(c.sliders['lyric_font_size'],130,735,394-scrollbar,21),
+                  (c.sliders['width'],130,770,394-scrollbar,21),(c.sliders['height'],130,805,394-scrollbar,21),
+                  (c.fps,475-scrollbar,919,123,38)]
         for widget,x,y,w,h in expected:
             point=widget.mapTo(c,QPoint(0,0))
             for actual,target in zip((point.x(),point.y(),widget.width(),widget.height()),(x,y,w,h)):
                 self.assertLessEqual(abs(actual-target),2,(widget.objectName(),actual,target))
-        self.assertEqual(c.scroll.verticalScrollBar().maximum(),0)
+        self.assertLessEqual(c.scroll.verticalScrollBar().maximum(),35)
+        self.assertLessEqual(c.scroll.widget().width(),c.scroll.viewport().width())
         self.assertIn('Microsoft YaHei UI',c.font().families())
         self.assertEqual(len({button.mapTo(c,QPoint(0,0)).y() for button in c.position_buttons}),1)
 

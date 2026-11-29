@@ -1,5 +1,6 @@
 """Settings controls, media transport, and playback synchronization."""
 
+from dataclasses import replace
 import json
 import math
 
@@ -9,6 +10,7 @@ from PyQt6.QtWidgets import QApplication, QToolTip, QWidget
 
 from .. import windows
 from ..i18n import TEXTS, translate, translate_message
+from ..lyric_picker import LyricPickerDialog
 from ..playback import LyricClock, PlaybackSnapshot, STATUS_LABELS, format_time
 from ..settings_content import POSITION_LABELS, SHORT_MODES
 from ..settings_icons import settings_icon
@@ -44,9 +46,12 @@ class Controls(SettingsWindow):
         self.lyric_request = 0
         self.lyric_key = None
         self.lyric_duration = 0.
+        self.lyric_choices = []
+        self.lyric_dialog = None
+        self.manual_request = None
         self.lyric_debounce = QTimer(self)
         self.lyric_debounce.setSingleShot(True)
-        self.lyric_debounce.timeout.connect(self.request_lyrics)
+        self.lyric_debounce.timeout.connect(lambda: self.request_lyrics(continuing=True))
         self.closing = False
         self.last_frames, self.last_sample_time = 0, windows.time.perf_counter()
         self.lyrics_message = "播放歌曲后自动匹配同步歌词"
@@ -73,6 +78,7 @@ class Controls(SettingsWindow):
         if media:
             self.lyrics_worker = windows.LyricsWorker(self, cache_dir=windows.APP_DIR / "cache" / "lyrics")
             self.lyrics_worker.result_ready.connect(self.accept_lyrics)
+            self.lyrics_worker.candidates_ready.connect(self.accept_candidates)
             self.lyrics_worker.cache_cleared.connect(self.cache_cleared)
             self.lyrics_worker.start()
             self.media_reader = windows.AppleMusicReader(self)
@@ -124,6 +130,8 @@ class Controls(SettingsWindow):
             self.settings_backdrop.view.set_night(self.glass.view.night)
         if self.night != self.glass.view.night or not self.styleSheet():
             self.apply_appearance(self.glass.view.night)
+        if self.lyric_dialog is not None:
+            self.lyric_dialog.sync(self.night, self.settings["language"])
         if hasattr(self,'appearance_caption'):
             mode='夜间' if self.night else '日间'
             text='系统当前为{mode}' if self.settings['appearance_mode']=='system' else '歌词条与设置面板使用{mode}外观'
@@ -221,6 +229,10 @@ class Controls(SettingsWindow):
             return
         self.lyric_debounce.stop()
         self.lyric_request += 1
+        self.manual_request = None
+        self.lyric_choices = []
+        if self.lyric_dialog is not None:
+            self.lyric_dialog.reject()
         self.clear_lyrics_cache.setEnabled(False)
         self.cache_message = "正在清空歌词缓存…"
         self.cache_status.setText(self.ui_text(self.cache_message))
@@ -279,6 +291,12 @@ class Controls(SettingsWindow):
 
     def lyric_size_changed(self, field, value):
         self.settings[field] = value
+        if field == "lyric_font_size":
+            self.glass.view.lyric_image_key = None
+            self.glass.view.update()
+            self.schedule_save()
+            self.update_playback_display(update_settings=False)
+            return
         position = self.settings.get("lyric_position")
         if position is None:
             self.glass.fit_position(self.glass.x(), self.glass.y(), self.lyric_screen().availableGeometry())
@@ -386,7 +404,7 @@ class Controls(SettingsWindow):
         ready = bool(snapshot.title and snapshot.artist and duration > 0 and snapshot.status != "changing")
         return (*identity, ready)
 
-    def request_lyrics(self, force=False, defer=False):
+    def request_lyrics(self, force=False, defer=False, *, continuing=False):
         if self.closing:
             return
         self.lyric_debounce.stop()
@@ -394,10 +412,15 @@ class Controls(SettingsWindow):
         self.lyric_key = self.matching_key(snapshot)
         self.lyric_duration = snapshot.duration if snapshot.duration > 0 else (self.lyric_duration if self.lyric_key[-1] else 0.)
         self.lyric_request += 1
+        self.manual_request = None
+        self.lyric_choices = []
+        if self.lyric_dialog is not None and not continuing:
+            self.lyric_dialog.reject()
         self.glass.view.set_lyrics(None)
         self.update_animation_schedule()
         valid = self.lyric_key[-1]
         self.retry_lyrics.setEnabled(valid and self.lyrics_worker is not None)
+        self.pick_lyrics.setEnabled(valid and self.lyrics_worker is not None)
         self.lyrics_status.setToolTip("")
         self.set_lyrics_status(("等待歌曲信息稳定…" if defer else "正在匹配歌词…") if valid else "等待完整的歌曲信息")
         track = windows.Track(snapshot.title, snapshot.artist, snapshot.album, self.lyric_duration) if valid else None
@@ -407,9 +430,85 @@ class Controls(SettingsWindow):
         if defer and valid:
             self.lyric_debounce.start(600)
 
+    def current_lyric_track(self):
+        snapshot = self.playback
+        if not self.matching_key(snapshot)[-1]:
+            return None
+        return windows.Track(snapshot.title, snapshot.artist, snapshot.album, snapshot.duration or self.lyric_duration)
+
+    def open_lyric_picker(self):
+        track = self.current_lyric_track()
+        if self.closing or track is None or self.lyrics_worker is None:
+            return
+        if self.lyric_dialog is not None:
+            self.lyric_dialog.raise_()
+            self.lyric_dialog.activateWindow()
+            return
+        dialog = LyricPickerDialog(self, track, self.lyric_choices)
+        self.lyric_dialog = dialog
+        if self.manual_request:
+            dialog.set_status(self.manual_request[2], busy=True)
+        dialog.search_requested.connect(lambda keyword: self.request_manual_lyrics("search_manual", keyword))
+        dialog.candidate_selected.connect(lambda choice: self.request_manual_lyrics("select_candidate", choice))
+        dialog.file_selected.connect(lambda path: self.request_manual_lyrics("import_local", path))
+        dialog.finished.connect(self.finish_lyric_picker)
+        dialog.show()
+
+    def finish_lyric_picker(self):
+        dialog, self.lyric_dialog = self.lyric_dialog, None
+        if dialog is not None:
+            dialog.deleteLater()
+
+    def request_manual_lyrics(self, command, value):
+        track = self.current_lyric_track()
+        if self.closing or track is None or self.lyric_dialog is None or self.lyrics_worker is None:
+            return
+        self.lyric_debounce.stop()
+        self.lyric_request += 1
+        status = {"search_manual": "正在搜索候选歌词…", "select_candidate": "正在获取所选歌词…",
+                  "import_local": "正在导入歌词…"}
+        self.manual_request = command, value, status[command]
+        self.lyric_dialog.set_status(status[command], busy=True)
+        order = self.settings["lyric_source_order"]
+        if command == "search_manual":
+            self.lyrics_worker.search_manual(self.lyric_request, value, order)
+        else:
+            getattr(self.lyrics_worker, command)(self.lyric_request, track, self.settings["storefront"], order, value)
+
+    def accept_candidates(self, request_id, choices):
+        if self.closing or request_id != self.lyric_request:
+            return
+        searched = self.manual_request is not None and self.manual_request[0] == "search_manual"
+        if searched:
+            self.manual_request = None
+            if self.glass.view.lyrics is None:
+                self.set_lyrics_status("可点击重新匹配获取当前歌曲的歌词")
+                self.update_playback_display()
+        self.lyric_choices = choices
+        if self.lyric_dialog is not None:
+            self.lyric_dialog.set_choices(choices, searched=searched)
+
     def accept_lyrics(self, request_id, document, message):
         if self.closing or request_id != self.lyric_request:
             return
+        manual, self.manual_request = self.manual_request, None
+        if manual and document is None:
+            if self.lyric_dialog is not None:
+                self.lyric_dialog.set_status(message)
+            if not self.glass.view.lyrics:
+                self.set_lyrics_status(message)
+                self.update_playback_display()
+            return
+        if manual:
+            command, value, _ = manual
+            if command == "select_candidate":
+                self.lyric_choices = [replace(value, reason="selected")] + [
+                    replace(choice, reason="search_result") if choice.reason == "selected" else choice
+                    for choice in self.lyric_choices if choice != value]
+            elif command == "import_local":
+                self.lyric_choices = []
+            if self.lyric_dialog is not None:
+                self.lyric_dialog.accept()
         self.set_lyrics_status(message)
         self.glass.view.set_lyrics(document, self.lyric_clock.position_at() + lyric_offset_seconds(self.settings))
         if document is not None:

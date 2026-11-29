@@ -4,9 +4,10 @@ import json
 from pathlib import Path
 
 from .. import lyrics
-from ..styles import normalized_source_order
+from ..styles import LYRIC_SOURCES, normalized_source_order
 from .cache import _LyricsCache
-from .providers import _LyricProviders
+from .parser import MAX_INPUT, MAX_TIME
+from .providers import PROVIDER_LABELS, _LyricProviders
 
 
 class LyricsFinder(_LyricsCache, _LyricProviders):
@@ -38,6 +39,7 @@ class LyricsFinder(_LyricsCache, _LyricProviders):
         self.attempted_lyrics = set()
         self.request_count = 0
         self.selected_candidate = None
+        self.last_choices = []
         self.lookup_key = None
         self.lookup_started = 0.
         self.endpoint_retry_at = {}
@@ -81,6 +83,93 @@ class LyricsFinder(_LyricsCache, _LyricProviders):
                 return found
         return None
 
+    @staticmethod
+    def _choice(candidate, reason):
+        track = candidate.track
+        fields = {"kugou": ("accesskey",), "lrclib": ("syncedLyrics", "plainLyrics")}
+        payload = tuple((key, value) for key in fields.get(candidate.provider, ())
+                        if isinstance(value := candidate.payload.get(key), str) and len(value) <= MAX_INPUT)
+        duration = track.duration if 0 < track.duration <= MAX_TIME else 0.
+        return lyrics.CandidateChoice(candidate.provider, PROVIDER_LABELS[candidate.provider], candidate.identifier,
+                                      track.title[:1024], track.artist[:1024], track.album[:1024], duration, reason, payload)
+
+    def _start_manual(self, cancelled):
+        self.cancelled, self.deadline = cancelled, lyrics.time.monotonic() + 25
+        self.lookup_key = None
+        self.round_cache.clear()
+        self.attempted_lyrics.clear()
+        self.candidates.clear()
+        self.failures.clear()
+        self.last_choices = []
+        self.selected_candidate = None
+        self.reachable = self.plain_found = False
+        self.request_count = 0
+        self._check()
+
+    def search_manual(self, keyword, source_order=None, cancelled=lambda: False):
+        self._start_manual(cancelled)
+        keyword = keyword.strip()
+        if not keyword or len(keyword) > 256:
+            return []
+        order = normalized_source_order(source_order)
+        for provider in (*order, *(source for source in LYRIC_SOURCES if source not in order)):
+            self._run_stage(getattr(self, "_" + provider), (), keyword=keyword, budget=4.)
+        self.last_choices = [self._choice(item, "search_result") for item in self.candidates.values()]
+        return self.last_choices.copy()
+
+    def _save_manual(self, track, storefront, source_order, document, selected):
+        order = normalized_source_order(source_order)
+        key = track, storefront, order
+        if key not in self.cache and len(self.cache) >= 64:
+            self.cache.pop(next(iter(self.cache)))
+        self.cache[key] = document
+        self._cache_lyrics(track, storefront, order, document, selected)
+
+    def apply_candidate(self, track, storefront, source_order, choice, cancelled=lambda: False):
+        self._start_manual(cancelled)
+        selected_track = lyrics.Track(choice.title, choice.artist, choice.album, track.duration or choice.duration)
+        candidate = lyrics.LyricCandidate(choice.provider, choice.identifier, selected_track, (), dict(choice.payload),
+                                         proof="manual_selection")
+        document = self._run_stage(self._download, candidate, budget=8.)
+        self._check()
+        if document is None:
+            return None, "无法取得所选候选的同步歌词"
+        selected = dict(source=choice.provider, identifier=choice.identifier, title=choice.title, artist=choice.artist,
+                        album=choice.album, duration=choice.duration, proof=candidate.proof)
+        self._save_manual(track, storefront, source_order, document, selected)
+        return document, "已应用所选歌词"
+
+    def import_local_lyrics(self, track, storefront, source_order, file_path, cancelled=lambda: False):
+        if cancelled():
+            raise lyrics.SearchCancelled()
+        path = Path(file_path)
+        parsers = {".lrc": lyrics.parse_synced_lrc, ".yrc": lyrics.parse_synced_yrc, ".krc": lyrics.parse_synced_krc}
+        parser = parsers.get(path.suffix.lower())
+        if parser is None:
+            return None, "请选择 LRC、YRC 或 KRC 文件"
+        try:
+            with path.open("rb") as stream:
+                raw = stream.read(MAX_INPUT + 1)
+            if len(raw) > MAX_INPUT:
+                return None, "歌词文件超过 1 MB"
+            if path.suffix.lower() == ".krc" and raw.startswith(b"krc1"):
+                data = raw
+            else:
+                try:
+                    data = raw.decode("utf-8-sig")
+                except UnicodeDecodeError:
+                    data = raw.decode("gb18030")
+        except (OSError, ValueError):
+            return None, "无法读取歌词文件"
+        lines = parser(data, track.duration)
+        if cancelled():
+            raise lyrics.SearchCancelled()
+        if not lines:
+            return None, "文件中没有可用的同步歌词"
+        document = lyrics.Lyrics(lines, "本地歌词", track.title, track.artist)
+        self._save_manual(track, storefront, source_order, document, dict(source="local", proof="local_import"))
+        return document, "已导入本地歌词"
+
     def find(self, track, storefront="tr", cancelled=lambda: False, force=False, source_order=None):
         started = lyrics.time.monotonic()
         resume = (not force and self.lookup_key == (track, storefront) and self.retryable
@@ -95,6 +184,7 @@ class LyricsFinder(_LyricsCache, _LyricProviders):
         self.attempted_lyrics.clear()
         self.request_count = 0
         self.selected_candidate = None
+        self.last_choices = []
         self.retryable = True
         self.failures = set()
         self.candidate_albums.clear()
@@ -109,17 +199,24 @@ class LyricsFinder(_LyricsCache, _LyricProviders):
         def finish(document, message, outcome):
             self.retryable = document is None and bool(self.failures)
             decisions = []
-            for item in self.candidates.values():
+            choices = []
+            chosen = self.selected_candidate
+            candidates = dict(self.candidates)
+            if chosen:
+                candidates[chosen.provider, chosen.identifier] = chosen
+            for item in candidates.values():
                 facts = lyrics.recording_evidence(item.track, aliases)
                 reason = ("recording_conflict" if facts.conflict else "title_unverified" if not facts.title and not facts.fragment
                           else "duration_unverified" if facts.gap > 1.5
                           else "no_timed_lyrics" if (item.provider, item.identifier) in self.attempted_lyrics
                           else "credits_or_release_unverified")
-                if self.selected_candidate and (item.provider, item.identifier) == (
-                        self.selected_candidate.provider, self.selected_candidate.identifier):
+                if item is chosen:
                     reason = "selected"
-                decisions.append(dict(source=item.provider, title=item.track.title, artist=item.track.artist, reason=reason))
-            chosen = self.selected_candidate
+                if (item.provider, item.identifier) in self.candidates:
+                    decisions.append(dict(source=item.provider, title=item.track.title, artist=item.track.artist, reason=reason))
+                rank = (item is not chosen, not facts.title, not facts.fragment, facts.gap)
+                choices.append((rank, self._choice(item, reason)))
+            self.last_choices = [choice for _, choice in sorted(choices, key=lambda entry: entry[0])[:40]]
             selected = (dict(source=chosen.provider, identifier=chosen.identifier, title=chosen.track.title,
                              artist=chosen.track.artist, album=chosen.track.album, duration=chosen.track.duration,
                              proof=chosen.proof or ("verified_title_full_credits_duration" if lyrics.recording_evidence(chosen.track, aliases).title

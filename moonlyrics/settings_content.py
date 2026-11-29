@@ -110,7 +110,9 @@ def build_settings(c, settings, media):
     c.storefront.currentIndexChanged.connect(c.storefront_changed);region.addWidget(c.storefront)
     c.retry_lyrics=button('重新匹配',height=39);c.retry_lyrics.setEnabled(False);c.retry_lyrics.setIconSize(QSize(16,16))
     c.ui_icons.append((c.retry_lyrics,'refresh-cw',16,'ink'))
-    c.retry_lyrics.clicked.connect(lambda:c.request_lyrics(force=True));region.addWidget(c.retry_lyrics);match.addLayout(region)
+    c.retry_lyrics.clicked.connect(lambda:c.request_lyrics(force=True));region.addWidget(c.retry_lyrics)
+    c.pick_lyrics=button('选择歌词',height=39);c.pick_lyrics.setEnabled(False)
+    c.pick_lyrics.clicked.connect(c.open_lyric_picker);region.addWidget(c.pick_lyrics);match.addLayout(region)
     match.addSpacing(14);caption=row();caption.addWidget(label('歌词源顺序'));caption.addStretch()
     caption.addWidget(label('从左到右优先','secondary',21));match.addLayout(caption);match.addSpacing(8)
     sources=row(8);c.source_choices=[]
@@ -151,7 +153,7 @@ def build_settings(c, settings, media):
     c.font_choice.setToolTip('使用本机已安装的字体，选择后立即应用；缺字时自动使用系统备用字体。')
     c.font_choice.setCurrentFont(QFont(settings['lyric_font']));c.font_choice.currentFontChanged.connect(c.font_changed)
     fonts.addWidget(c.font_choice);display.addLayout(fonts)
-    for key,text in (('width','玻璃条宽度'),('height','玻璃条高度')):
+    for key,text in (('lyric_font_size','歌词字号'),('width','玻璃条宽度'),('height','玻璃条高度')):
         display.addSpacing(14);sizing=row(13);caption=label(text);caption.setFixedWidth(91);sizing.addWidget(caption)
         slider=QSlider(Qt.Orientation.Horizontal);slider.setFixedHeight(21)
         step=10 if key=='width' else 1;slider.setRange(*(v//step for v in LIMITS[key]));slider.setPageStep(1)

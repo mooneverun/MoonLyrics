@@ -16,7 +16,7 @@ from PyQt6.QtWidgets import QApplication
 
 from .. import windows
 from ..glass_material import GLASS, LENS, background_tone, sample_background
-from ..lyric_paint import lyric_font, lyric_layer, lyric_pan, lyric_pan_window
+from ..lyric_paint import lyric_font, lyric_layer, lyric_pan, lyric_pan_window, word_sweep_x
 
 
 VERTEX = """#version 330 core
@@ -129,7 +129,9 @@ class GlassView(QOpenGLWidget):
         self.lyric_end_time = None
         self.lyric_index = document.index_at(position) if document else -1
         self.scroll_position = document.scroll_at(position) if document else -1.
-        self.pan_position = lyric_pan(document, position, self.lyric_width(), self.settings["lyric_font"])
+        self.pan_position = lyric_pan(document, position, self.lyric_width(), self.settings["lyric_font"],
+                                      font_size=self.settings["lyric_font_size"])
+        self.word_sweep_key = self.word_progress()
         self.lyric_image_key = None
         self.update()
 
@@ -140,10 +142,20 @@ class GlassView(QOpenGLWidget):
         self.lyric_time = position
         self.lyric_end_time = end_time
         scroll = self.lyrics.scroll_at(position)
-        pan = lyric_pan(self.lyrics, position, self.lyric_width(), self.settings["lyric_font"], end_time)
-        if abs(scroll - self.scroll_position) > 1e-7 or pan != self.pan_position:
+        pan = lyric_pan(self.lyrics, position, self.lyric_width(), self.settings["lyric_font"], end_time,
+                        self.settings["lyric_font_size"])
+        sweep = self.word_progress()
+        if abs(scroll - self.scroll_position) > 1e-7 or pan != self.pan_position or sweep != self.word_sweep_key:
             self.scroll_position, self.pan_position = scroll, pan
+            self.word_sweep_key = sweep
             self.update()
+
+    def word_progress(self):
+        if self.lyrics is None or self.lyric_index < 0:
+            return None
+        line = self.lyrics.lines[self.lyric_index]
+        sweep = word_sweep_x(line, self.lyric_time, self.settings["lyric_font"], self.settings["lyric_font_size"])
+        return None if sweep is None else round(sweep * self.devicePixelRatioF())
 
     def lyric_animation_delay(self):
         """Seconds until the next scroll or pan, with zero during motion."""
@@ -154,7 +166,11 @@ class GlassView(QOpenGLWidget):
         span = document.scroll_span(index)
         if span > 0:
             starts.append(document.lines[index + 1].time - span)
-        pan = lyric_pan_window(document, index, self.lyric_width(), self.settings["lyric_font"], self.lyric_end_time)
+        words = document.word_animation_delay(index, position)
+        if words is not None:
+            starts.append(position + words)
+        pan = lyric_pan_window(document, index, self.lyric_width(), self.settings["lyric_font"], self.lyric_end_time,
+                               self.settings["lyric_font_size"])
         if pan is not None and position < pan[1]:
             starts.append(pan[0])
         return max(0., min(starts) - position) if starts else None
@@ -377,13 +393,16 @@ class GlassView(QOpenGLWidget):
             self.query.end(); self.gpu_pending = True
         if self.show_text and self.lyrics is not None:
             family = self.settings["lyric_font"]
+            font_size = self.settings["lyric_font_size"]
             width = self.lyric_width()
-            pan = lyric_pan(self.lyrics, self.lyric_time, width, family, self.lyric_end_time)
-            key = (id(self.lyrics), self.scroll_position, pan, width, self.height(), self.devicePixelRatioF(), self.dark_text, family)
+            pan = lyric_pan(self.lyrics, self.lyric_time, width, family, self.lyric_end_time, font_size)
+            key = (id(self.lyrics), self.scroll_position, pan, width, self.height(), self.devicePixelRatioF(),
+                   self.dark_text, family, font_size, self.word_progress())
             if key != self.lyric_image_key:
                 self.lyric_image = lyric_layer(self.lyrics, self.scroll_position, width, self.height(),
                                                self.devicePixelRatioF(), self.dark_text, family, pan, glass=True,
-                                               target=getattr(self, "lyric_image", None))
+                                               target=getattr(self, "lyric_image", None), position=self.lyric_time,
+                                               font_size=font_size)
                 self.lyric_image_key = key
             painter = QPainter(self)
             if self.night:

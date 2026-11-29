@@ -6,6 +6,31 @@ from opencc import OpenCC
 LANGUAGES = {"zh_CN": "简体中文", "zh_TW": "繁體中文", "en": "English", "ja": "日本語", "ko": "한국어"}
 # English, Japanese, Korean. Simplified Chinese is the key; OpenCC supplies Traditional Chinese.
 TEXTS = {
+    "歌词字号": ("Font size", "文字サイズ", "글자 크기"),
+    "选择歌词": ("Choose lyrics", "歌詞を選択", "가사 선택"),
+    "输入歌曲名或歌手": ("Enter a song or artist", "曲名またはアーティストを入力", "곡명 또는 아티스트 입력"),
+    "搜索": ("Search", "検索", "검색"),
+    "导入本地 LRC": ("Import local lyrics", "ローカル歌詞を読み込む", "로컬 가사 가져오기"),
+    "同步歌词文件 (*.lrc *.yrc *.krc)": ("Timed lyrics (*.lrc *.yrc *.krc)", "同期歌詞ファイル (*.lrc *.yrc *.krc)", "동기화 가사 파일 (*.lrc *.yrc *.krc)"),
+    "应用所选歌词": ("Apply selected lyrics", "選択した歌詞を適用", "선택한 가사 적용"),
+    "候选歌词": ("Lyric candidates", "歌詞の候補", "가사 후보"),
+    "当前已选": ("Currently selected", "適用中", "현재 선택됨"),
+    "待人工确认": ("Needs review", "確認が必要", "확인 필요"),
+    "搜索结果": ("Search result", "検索結果", "검색 결과"),
+    "搜索候选歌词或导入文件": ("Search for lyrics or import a file", "歌詞を検索するかファイルを読み込んでください", "가사를 검색하거나 파일을 가져오세요"),
+    "未找到候选歌词": ("No lyric candidates found", "歌詞の候補が見つかりません", "가사 후보를 찾지 못했습니다"),
+    "正在搜索候选歌词…": ("Searching for lyrics…", "歌詞の候補を検索中…", "가사 후보 검색 중…"),
+    "正在获取所选歌词…": ("Loading selected lyrics…", "選択した歌詞を取得中…", "선택한 가사를 불러오는 중…"),
+    "正在导入歌词…": ("Importing lyrics…", "歌詞を読み込み中…", "가사를 가져오는 중…"),
+    "无法取得所选候选的同步歌词": ("Timed lyrics are unavailable for this result", "この候補の同期歌詞を取得できません", "이 후보의 동기화 가사를 불러올 수 없습니다"),
+    "已应用所选歌词": ("Selected lyrics applied", "選択した歌詞を適用しました", "선택한 가사를 적용했습니다"),
+    "请选择 LRC、YRC 或 KRC 文件": ("Choose an LRC, YRC or KRC file", "LRC、YRC、KRC のいずれかを選択してください", "LRC, YRC 또는 KRC 파일을 선택하세요"),
+    "歌词文件超过 1 MB": ("The lyric file exceeds 1 MB", "歌詞ファイルが 1 MB を超えています", "가사 파일이 1 MB를 초과합니다"),
+    "无法读取歌词文件": ("Could not read the lyric file", "歌詞ファイルを読み込めません", "가사 파일을 읽을 수 없습니다"),
+    "文件中没有可用的同步歌词": ("The file has no usable timed lyrics", "ファイルに使用できる同期歌詞がありません", "파일에 사용할 수 있는 동기화 가사가 없습니다"),
+    "本地歌词": ("Local lyrics", "ローカル歌詞", "로컬 가사"),
+    "已导入本地歌词": ("Local lyrics imported", "ローカル歌詞を読み込みました", "로컬 가사를 가져왔습니다"),
+    "歌词操作失败，请重试": ("Could not load lyrics. Try again.", "歌詞の処理に失敗しました。もう一度お試しください", "가사를 처리하지 못했습니다. 다시 시도하세요"),
     "外观": ("Appearance","外観","모양"),
     "日间": ("Day","昼間","주간"),
     "夜间": ("Night","夜間","야간"),
@@ -165,6 +190,7 @@ _traditional = OpenCC("s2t")
 
 
 def translate(language, text, **values):
+    language = {"en_US": "en", "ja_JP": "ja", "ko_KR": "ko"}.get(language, language)
     if language == "zh_TW":
         result = _traditional.convert(text)
     elif language in ("en", "ja", "ko") and text in TEXTS:

@@ -6,11 +6,85 @@ from unittest.mock import Mock, patch
 from PyQt6.QtCore import QCoreApplication
 from PyQt6.QtTest import QTest
 
-from moonlyrics.lyrics import Lyrics, LyricLine, SearchCancelled, Track
+from moonlyrics.lyrics import CandidateChoice, Lyrics, LyricLine, SearchCancelled, Track
 from moonlyrics.lyrics_worker import LyricsWorker
 
 
 class WorkerTests(TestCase):
+    def test_manual_commands_and_auto_publish_only_their_expected_signals(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        track = Track("Moon", "Singer", duration=100)
+        choice = CandidateChoice("qq", "QQ音乐", "qq01", "Moon", "Singer", "", 100., "search_result")
+        order = ("qq", "netease", "kugou")
+        document = Lyrics((LyricLine(1, "Moon"), LyricLine(2, "Light")), "QQ音乐")
+        finder = Mock(last_choices=[choice])
+        finder.find.return_value = (document, "auto")
+        finder.search_manual.return_value = [choice]
+        finder.apply_candidate.return_value = (document, "selected")
+        finder.import_local_lyrics.return_value = (document, "imported")
+        results, candidates = [], []
+        with patch("moonlyrics.lyrics_worker.LyricsFinder", return_value=finder):
+            worker = LyricsWorker()
+            worker.result_ready.connect(lambda *values: results.append(values))
+            worker.candidates_ready.connect(lambda *values: candidates.append(values))
+            worker.start()
+            try:
+                def wait_for(result_count, candidate_count):
+                    deadline = time.monotonic() + 2
+                    while (len(results), len(candidates)) != (result_count, candidate_count) and time.monotonic() < deadline:
+                        QTest.qWait(10)
+                    self.assertEqual((len(results), len(candidates)), (result_count, candidate_count))
+                worker.request(1, track, "cn", source_order=order)
+                wait_for(1, 1)
+                worker.search_manual(2, "Moon", order)
+                wait_for(1, 2)
+                worker.select_candidate(3, track, "cn", order, choice)
+                wait_for(2, 2)
+                worker.import_local(4, track, "cn", order, "moon.lrc")
+                wait_for(3, 2)
+            finally:
+                worker.stop()
+                self.assertTrue(worker.wait(1000))
+        self.assertEqual(candidates, [(1, [choice]), (2, [choice])])
+        self.assertEqual(results, [(1, document, "auto"), (3, document, "selected"), (4, document, "imported")])
+        self.assertEqual(finder.search_manual.call_args.args, ("Moon", order))
+        self.assertEqual(finder.apply_candidate.call_args.args, (track, "cn", order, choice))
+        self.assertEqual(finder.import_local_lyrics.call_args.args, (track, "cn", order, "moon.lrc"))
+
+    def test_new_request_suppresses_an_inflight_manual_result(self):
+        app = QCoreApplication.instance() or QCoreApplication([])
+        order = ("qq", "netease", "kugou")
+        track = Track("Moon", "Singer", duration=100)
+        finder = Mock()
+        entered, release = threading.Event(), threading.Event()
+        def search(keyword, source_order, cancelled):
+            entered.set()
+            release.wait(1)
+            self.assertTrue(cancelled())
+            return []
+        finder.search_manual.side_effect = search
+        finder.import_local_lyrics.return_value = (None, "imported")
+        results, candidates = [], []
+        with patch("moonlyrics.lyrics_worker.LyricsFinder", return_value=finder):
+            worker = LyricsWorker()
+            worker.result_ready.connect(lambda *values: results.append(values))
+            worker.candidates_ready.connect(lambda *values: candidates.append(values))
+            worker.start()
+            try:
+                worker.search_manual(1, "Moon", order)
+                self.assertTrue(entered.wait(1))
+                worker.import_local(2, track, "cn", order, "moon.lrc")
+                release.set()
+                deadline = time.monotonic() + 2
+                while not results and time.monotonic() < deadline:
+                    QTest.qWait(10)
+                self.assertEqual(results, [(2, None, "imported")])
+                self.assertEqual(candidates, [])
+            finally:
+                release.set()
+                worker.stop()
+                self.assertTrue(worker.wait(1000))
+
     def run_worker(self, finder, expected_results, delays=(.01, .02), after_result=None, source_order=None):
         app = QCoreApplication.instance() or QCoreApplication([])
         results = []
