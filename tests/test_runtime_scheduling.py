@@ -9,7 +9,7 @@ if sys.platform == 'win32':
     from moonlyrics import windows as native
     from moonlyrics.styles import DEFAULTS
     from moonlyrics.playback import PlaybackSnapshot
-    from moonlyrics.lyrics import Lyrics, LyricLine, LyricWord
+    from moonlyrics.lyrics import Lyrics, LyricLine
 
 
 @unittest.skipUnless(sys.platform == 'win32', 'Windows scheduling')
@@ -69,20 +69,9 @@ class RuntimeSchedulingTests(unittest.TestCase):
         c = self.control
         c.set_playback(PlaybackSnapshot(status="playing", title="Track", duration=20))
         c.glass.view.set_lyrics(Lyrics((LyricLine(1, "Moonlight " * 50),)))
-        for position, expected in ((1, 100), (1.61, 8), (10, 8), (20.3, 100), (21, 100)):
-            with self.subTest(position=position):
-                with patch.object(c.lyric_clock, "position_at", return_value=position - 1):
-                    c.advance_display()
-                self.assertEqual(c.media_timer.interval(), expected)
-
-    def test_word_sweep_uses_selected_rate_and_idles_after_last_word(self):
-        c = self.control
-        c.set_playback(PlaybackSnapshot(status="playing", title="Track", duration=60))
-        c.glass.view.resize(580, 80)
-        c.glass.view.set_lyrics(Lyrics((LyricLine(1, "Moonlight", (LyricWord(2., 4., "Moonlight"),)),)))
         for fps, interval in ((60, 17), (120, 8)):
             c.fps.setCurrentIndex(c.fps.findData(fps))
-            for position, expected in ((1., 100), (1.96, 35), (2., interval), (3., interval), (4., 100)):
+            for position, expected in ((1, 100), (1.55, 44), (1.61, interval), (10, interval), (20.3, 100), (21, 100)):
                 with self.subTest(position=position, fps=fps):
                     with patch.object(c.lyric_clock, "position_at", return_value=position - 1):
                         c.advance_display()

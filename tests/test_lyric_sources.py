@@ -361,7 +361,10 @@ class AnonymousSourceTests(TestCase):
         document = self.finder._netease([self.track])
         self.assertEqual(document.source, "网易云音乐")
         self.assertEqual(len(document.lines), 2)
-        self.assertEqual(self.finder._json.call_args.kwargs["id"], 1)
+        self.assertEqual(self.finder._json.call_count, 2)
+        self.assertEqual(self.finder._json.call_args.kwargs, {
+            "headers": {"Referer": "https://music.163.com/"}, "id": 1, "lv": -1, "kv": -1, "tv": -1,
+        })
 
     def test_netease_blocked_search_is_recorded_without_trying_to_log_in(self):
         self.finder._json = Mock(return_value=dict(code=-462, message="blocked"))

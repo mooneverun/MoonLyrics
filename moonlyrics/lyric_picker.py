@@ -137,6 +137,6 @@ class LyricPickerDialog(QDialog):
 
     def choose_file(self):
         path, _ = QFileDialog.getOpenFileName(self, self.tr_text("导入本地歌词"), "",
-                                             self.tr_text("同步歌词文件 (*.lrc *.yrc *.krc)"))
+                                             self.tr_text("同步歌词文件 (*.lrc)"))
         if path and not sip.isdeleted(self) and self.isVisible():
             self.file_selected.emit(path)

@@ -54,24 +54,8 @@ def lyric_pan(document, position, width, family, end_time=None, font_size=None):
     return index, progress * progress * (3 - 2 * progress)
 
 
-def word_sweep_x(line, position, family=None, font_size=None):
-    if position is None or not line.words:
-        return None
-    length = 0
-    for index, word in enumerate(line.words):
-        if position < word.start:
-            break
-        end = line.word_end(index)
-        if position < end:
-            left = text_width(line.text[:length], family, font_size)
-            right = text_width(line.text[:length + len(word.text)], family, font_size)
-            return left + (right - left) * (position - word.start) / (end - word.start)
-        length += len(word.text)
-    return text_width(line.text[:length], family, font_size)
-
-
 def lyric_layer(document, scroll, width, height, dpr, dark, family=None, pan=None, *,
-                glass=False, target=None, position=None, font_size=None):
+                glass=False, target=None, font_size=None):
     size = (math.ceil(width*dpr), math.ceil(height*dpr))
     image = target if (target is not None and (target.width(), target.height()) == size
                        and target.format() == QImage.Format.Format_ARGB32_Premultiplied) else QImage(*size, QImage.Format.Format_ARGB32_Premultiplied)
@@ -89,7 +73,7 @@ def lyric_layer(document, scroll, width, height, dpr, dark, family=None, pan=Non
                + .24 * max(0, font.pixelSize() - default_size))
     painter.setFont(font)
     metrics = QFontMetricsF(font)
-    active, progress = pan if pan is not None else (document.index_at(position) if position is not None else math.floor(scroll), 0.)
+    active, progress = pan if pan is not None else (math.floor(scroll), 0.)
     start, end = math.floor(scroll) - 1, math.ceil(scroll) + 2
     for index in range(max(-1, start), min(len(document.lines), end)):
         y = height / 2 + (index - scroll) * spacing
@@ -111,7 +95,6 @@ def lyric_layer(document, scroll, width, height, dpr, dark, family=None, pan=Non
         rect = QRectF(0, -metrics.height() / 2, advance + 2, metrics.height())
         opacity = round(56 + 194 * emphasis)
         flags = Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter | Qt.TextFlag.TextSingleLine
-        sweep = word_sweep_x(document.lines[index], position, family, font_size) if index == active and index >= 0 else None
         if glass:
             opacity = round((56 + 199 * emphasis) * (.86 if dark else .94))
             ink = QColor(0, 0, 0, opacity) if dark else QColor(255, 255, 255, opacity)
@@ -119,15 +102,6 @@ def lyric_layer(document, scroll, width, height, dpr, dark, family=None, pan=Non
             painter.setPen(QColor(255, 255, 255, round(opacity * .14)) if dark else QColor(0, 0, 0, round(opacity * .16)))
             painter.drawText(rect.translated(0, .7), flags, text)
             ink = QColor(24, 38, 50, opacity) if dark else QColor(250, 253, 255, opacity)
-        if sweep is not None and sweep < advance:
-            base = QColor(ink)
-            base.setAlpha(round(opacity * .45))
-            painter.save()
-            painter.setClipRect(QRectF(sweep, rect.top(), rect.right() - sweep, rect.height()), Qt.ClipOperation.IntersectClip)
-            painter.setPen(base)
-            painter.drawText(rect, flags, text)
-            painter.restore()
-            painter.setClipRect(QRectF(0, rect.top(), sweep, rect.height()), Qt.ClipOperation.IntersectClip)
         painter.setPen(ink)
         painter.drawText(rect, flags, text)
         painter.restore()

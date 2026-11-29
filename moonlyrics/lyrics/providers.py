@@ -35,52 +35,23 @@ class _LyricProviders:
                 return (not facts.title, not facts.fragment, facts.gap)
             self.candidates.pop(max(reversed(self.candidates), key=relevance))
 
-    def _kugou_download(self, candidate, fmt):
-        data = self._json("https://lyrics.kugou.com/download", ver=1, client="pc", id=candidate.identifier,
-                          accesskey=candidate.payload["accesskey"], fmt=fmt, charset="utf8")
-        if not isinstance(data, dict):
-            raise ValueError("Invalid Kugou lyric response")
-        return base64.b64decode(data.get("content", ""), validate=True)
-
-    def _kugou_words(self, candidate):
-        # Reserve time and a separate backoff bucket for the regular LRC request.
-        previous = self.stage_deadline
-        now = lyrics.time.monotonic()
-        remaining = min(self.deadline, previous or self.deadline) - now
-        self.stage_deadline = now + min(2., remaining / 2)
-        failures = self.failures.copy()
-        try:
-            raw = self._kugou_download(candidate, "krc")
-            if raw.startswith(b"krc1"):
-                return lyrics.parse_synced_krc(raw, candidate.track.duration)
-            # Some servers return timed LRC even when KRC is requested.
-            return lyrics.parse_synced_lrc(html.unescape(raw.decode("utf-8-sig")), candidate.track.duration)
-        except (lyrics.StageExpired, lyrics.requests.RequestException, ValueError, TypeError, KeyError):
-            return ()
-        finally:
-            self.stage_deadline = previous
-            self.failures.intersection_update(failures)
-
     def _download(self, candidate):
         key = candidate.provider, candidate.identifier
         if key in self.attempted_lyrics:
             return None
         provider, identifier = key
-        raw, lines = "", ()
+        raw = ""
         try:
             if provider == "netease":
                 data = self._json("https://music.163.com/api/song/lyric", headers={"Referer": "https://music.163.com/"},
-                                  id=identifier, lv=-1, kv=-1, tv=-1, yv=-1)
+                                  id=identifier, lv=-1, kv=-1, tv=-1)
                 if not isinstance(data, dict) or data.get("code") != 200:
                     raise ValueError("Invalid NetEase lyric response")
                 if not data.get("nolyric"):
-                    yrc, lrc = data.get("yrc"), data.get("lrc")
-                    if isinstance(yrc, dict) and yrc.get("lyric"):
-                        lines = lyrics.parse_synced_yrc(yrc["lyric"], candidate.track.duration)
-                    if not lines and isinstance(lrc, dict):
-                        raw = lrc.get("lyric") or ""
-                    elif not lines and not isinstance(yrc, dict):
+                    lrc = data.get("lrc")
+                    if not isinstance(lrc, dict):
                         raise ValueError("Invalid NetEase lyric response")
+                    raw = lrc.get("lyric") or ""
             elif provider == "qq":
                 data = self._json("https://c.y.qq.com/lyric/fcgi-bin/fcg_query_lyric_new.fcg",
                                   headers={"Referer": "https://y.qq.com/"}, songmid=identifier, format="json", nobase64=1)
@@ -88,14 +59,15 @@ class _LyricProviders:
                     raise ValueError("Invalid QQ lyric response")
                 raw = data.get("lyric") or ""
             elif provider == "kugou":
-                lines = self._kugou_words(candidate)
-                if not lines:
-                    raw = self._kugou_download(candidate, "lrc").decode("utf-8-sig")
+                data = self._json("https://lyrics.kugou.com/download", ver=1, client="pc", id=identifier,
+                                  accesskey=candidate.payload["accesskey"], fmt="lrc", charset="utf8")
+                if not isinstance(data, dict):
+                    raise ValueError("Invalid Kugou lyric response")
+                raw = base64.b64decode(data.get("content", ""), validate=True).decode("utf-8-sig")
             else:
                 raw = candidate.payload.get("syncedLyrics") or candidate.payload.get("plainLyrics") or ""
-            if not lines:
-                raw = html.unescape(raw)
-                lines = lyrics.parse_synced_lrc(raw, candidate.track.duration)
+            raw = html.unescape(raw)
+            lines = lyrics.parse_synced_lrc(raw, candidate.track.duration)
             if lines:
                 self.selected_candidate = candidate
                 return lyrics.Lyrics(lines, PROVIDER_LABELS[provider],
@@ -309,11 +281,10 @@ class _LyricProviders:
     def _json(self, url, *, body=None, headers=None, **params):
         self._check()
         key = url, json.dumps((params, body, headers), sort_keys=True, ensure_ascii=True)
-        endpoint = url + "?fmt=krc" if params.get("fmt") == "krc" else url
         if key in self.round_cache:
             return self.round_cache[key]
-        if lyrics.time.monotonic() < self.endpoint_retry_at.get(endpoint, 0):
-            self.failures.add(endpoint)
+        if lyrics.time.monotonic() < self.endpoint_retry_at.get(url, 0):
+            self.failures.add(url)
             raise lyrics.requests.RequestException("Endpoint is temporarily limited; respecting backoff")
         if "lrclib.net/" in url:
             delay = self.lrclib_next - lyrics.time.monotonic()
@@ -342,13 +313,13 @@ class _LyricProviders:
                 self.endpoint_retry_at[url] = lyrics.time.monotonic() + 60
                 raise lyrics.requests.RequestException("Anonymous catalog access is temporarily limited")
         except (lyrics.requests.RequestException, ValueError) as exc:
-            self.failures.add(endpoint)
+            self.failures.add(url)
             if getattr(response, "status_code", None) in (429, 503):
                 try:
                     seconds = max(2., min(120., float(response.headers.get("Retry-After", "15"))))
                 except (ValueError, TypeError):
                     seconds = 15.
-                self.endpoint_retry_at[endpoint] = lyrics.time.monotonic() + seconds
+                self.endpoint_retry_at[url] = lyrics.time.monotonic() + seconds
             lyrics.LOG.info("Lyric request failed: endpoint=%s status=%s error=%s",
                      url, getattr(response, "status_code", None), type(exc).__name__)
             raise

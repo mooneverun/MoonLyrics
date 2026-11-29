@@ -61,7 +61,9 @@ class LyricCacheTests(unittest.TestCase):
             raw, = db.execute("SELECT data FROM lyrics").fetchone()
         self.assertNotIn("accesskey", raw)
         self.assertNotIn("never-save-this", raw)
-        self.assertEqual(json.loads(raw)["selected"]["identifier"], "synthetic-id")
+        data = json.loads(raw)
+        self.assertEqual(data["selected"]["identifier"], "synthetic-id")
+        self.assertEqual(data["lines"], [[.25, "月光"], [2.5, "별"]])
         without_disk = LyricsFinder()
         self.addCleanup(without_disk.close)
         self.assertIsNone(without_disk.cache_path)
@@ -128,15 +130,16 @@ class LyricCacheTests(unittest.TestCase):
             self.assertEqual(self.finder(False).find(self.track)[0], self.document)
 
     def test_matcher_version_change_invalidates_cached_lyrics(self):
-        self.seed()
-        with patch("moonlyrics.lyrics.MATCHER_CACHE_VERSION", 999):
-            self.assertIsNone(self.finder(False).find(self.track)[0])
+        with patch("moonlyrics.lyrics.MATCHER_CACHE_VERSION", 3):
+            self.seed()
+        self.assertIsNone(self.finder(False).find(self.track)[0])
 
     def test_malformed_timing_is_ignored_and_fresh_result_repairs_the_entry(self):
         first = self.seed()
         bad = ["not json", "[]", json.dumps(dict(source="酷狗", title="月光", artist="Luna", lines=[[1, "a"], [0, "b"]])),
                json.dumps(dict(source="酷狗", title="月光", artist="Luna", lines=[[1, "a"], [float("nan"), "b"]])),
-               json.dumps(dict(source="酷狗", title="月光", artist="Luna", lines=[[1, "a"], [300, "b"]]))]
+               json.dumps(dict(source="酷狗", title="月光", artist="Luna", lines=[[1, "a"], [300, "b"]])),
+               json.dumps(dict(source="酷狗", title="月光", artist="Luna", lines=[[1, "a", []], [2, "b"]]))]
         for raw in bad:
             with self.subTest(raw=raw):
                 with closing(sqlite3.connect(first.cache_path)) as db, db:

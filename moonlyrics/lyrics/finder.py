@@ -143,25 +143,20 @@ class LyricsFinder(_LyricsCache, _LyricProviders):
         if cancelled():
             raise lyrics.SearchCancelled()
         path = Path(file_path)
-        parsers = {".lrc": lyrics.parse_synced_lrc, ".yrc": lyrics.parse_synced_yrc, ".krc": lyrics.parse_synced_krc}
-        parser = parsers.get(path.suffix.lower())
-        if parser is None:
-            return None, "请选择 LRC、YRC 或 KRC 文件"
+        if path.suffix.lower() != ".lrc":
+            return None, "请选择 LRC 文件"
         try:
             with path.open("rb") as stream:
                 raw = stream.read(MAX_INPUT + 1)
             if len(raw) > MAX_INPUT:
                 return None, "歌词文件超过 1 MB"
-            if path.suffix.lower() == ".krc" and raw.startswith(b"krc1"):
-                data = raw
-            else:
-                try:
-                    data = raw.decode("utf-8-sig")
-                except UnicodeDecodeError:
-                    data = raw.decode("gb18030")
+            try:
+                data = raw.decode("utf-8-sig")
+            except UnicodeDecodeError:
+                data = raw.decode("gb18030")
         except (OSError, ValueError):
             return None, "无法读取歌词文件"
-        lines = parser(data, track.duration)
+        lines = lyrics.parse_synced_lrc(data, track.duration)
         if cancelled():
             raise lyrics.SearchCancelled()
         if not lines:

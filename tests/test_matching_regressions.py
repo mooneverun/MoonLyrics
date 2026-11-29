@@ -270,9 +270,6 @@ class ReportedSongReplayTests(TestCase):
                 def replay(url, **params):
                     if "accesskey" in params:
                         params["accesskey"] = "fixture-access"
-                    if url.endswith("/api/song/lyric"):
-                        # The captured responses predate requests for NetEase word timing.
-                        params.pop("yv", None)
                     request = responses.get((url, json.dumps(params, sort_keys=True)))
                     if request is None or "error" in request:
                         raise requests.ConnectionError("Recorded catalog request unavailable")

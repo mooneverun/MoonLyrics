@@ -46,21 +46,9 @@ class CandidateChoice:
 
 
 @dataclass(frozen=True)
-class LyricWord:
-    start: float
-    end: float
-    text: str
-
-
-@dataclass(frozen=True)
 class LyricLine:
     time: float
     text: str
-    words: tuple[LyricWord, ...] = ()
-
-    def word_end(self, index):
-        end = self.words[index].end
-        return min(end, self.words[index + 1].start) if index + 1 < len(self.words) else end
 
 
 @dataclass(frozen=True)
@@ -72,17 +60,6 @@ class Lyrics:
 
     def index_at(self, position):
         return bisect_right(self.lines, position, key=lambda line: line.time) - 1
-
-    def word_animation_delay(self, index, position):
-        if index < 0:
-            return None
-        line = self.lines[index]
-        for index, word in enumerate(line.words):
-            if position < word.start:
-                return word.start - position
-            if position < line.word_end(index):
-                return 0.
-        return None
 
     def scroll_span(self, index):
         if index >= len(self.lines) - 1:

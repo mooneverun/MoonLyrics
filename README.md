@@ -11,9 +11,9 @@ Floating desktop lyrics for Apple Music on Windows, with smooth scrolling and li
 - Follows the current song and playback position in Apple Music.
 - Choose and order three active lyric sources from Kugou, LRCLIB, NetEase Cloud Music and QQ Music. Unselected sources remain in reserve. No extra login or API key.
 - Matches regional track titles across nine Apple Music storefronts (`cn`, `hk`, `tw`, `jp`, `kr`, `us`, `gb`, `sg`, `tr`) and recognizes Chinese, English, Japanese and Korean artist aliases. Chinese lyrics are displayed in Simplified Chinese.
-- **Choose lyrics** to review automatic match candidates, search by your own keywords, or import local `.lrc`, `.yrc` and `.krc` files.
-- Vertical scrolling, horizontal panning and word-by-word highlighting support 60 or 120 FPS, with slower refresh while idle.
-- Adjust lyric font size from 16 to 48 px, choose a font and fine-tune timing. Noto Sans SC Black is bundled. Enhanced LRC, NetEase YRC and Kugou KRC use word-by-word highlighting when timing is available and fall back to line-by-line display otherwise.
+- **Choose lyrics** to review automatic match candidates, search by your own keywords, or import a local `.lrc` file.
+- Lyrics follow playback line by line. Vertical scrolling and long-line horizontal panning support 60 or 120 FPS, with slower refresh while idle.
+- Adjust lyric font size from 16 to 48 px, choose a font and fine-tune timing. Noto Sans SC Black is bundled.
 - Previous, play/pause and next controls appear on hover, sharing the lyric bar's glass surface.
 - Saves matched lyrics locally for repeat playback, with a cache-clearing option.
 - Adjustable lyric bar size, with Day, Night or Follow system appearance shared by the lyrics and Settings. Follow system uses the Windows app theme; Settings stop sampling the desktop while hidden.

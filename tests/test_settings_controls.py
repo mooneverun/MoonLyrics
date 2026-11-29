@@ -42,11 +42,11 @@ class SettingsTextTests(unittest.TestCase):
     def test_release_ui_keys_are_registered(self):
         keys = {
             *STOREFRONTS.values(), "歌词字号", "自定义位置", "选择歌词",
-            "输入歌曲名或歌手", "搜索", "导入本地歌词", "同步歌词文件 (*.lrc *.yrc *.krc)",
+            "输入歌曲名或歌手", "搜索", "导入本地歌词", "同步歌词文件 (*.lrc)",
             "应用所选歌词", "候选歌词", "当前已选", "待人工确认", "搜索结果",
             "搜索候选歌词或导入文件", "未找到候选歌词", "正在搜索候选歌词…",
             "正在获取所选歌词…", "正在导入歌词…", "无法取得所选候选的同步歌词",
-            "已应用所选歌词", "请选择 LRC、YRC 或 KRC 文件", "歌词文件超过 1 MB",
+            "已应用所选歌词", "请选择 LRC 文件", "歌词文件超过 1 MB",
             "无法读取歌词文件", "文件中没有可用的同步歌词", "本地歌词",
             "已导入本地歌词", "歌词操作失败，请重试", "取样后端：{backend}",
             "Windows 放大镜", "Windows 图形捕获（WGC）", "MoonLyrics 无法启动",
@@ -326,10 +326,10 @@ class SettingsControlsTests(unittest.TestCase):
         c.accept_lyrics(c.lyric_request, original, "已匹配")
         c.open_lyric_picker()
         dialog = c.lyric_dialog
-        with patch("moonlyrics.lyric_picker.QFileDialog.getOpenFileName", return_value=("moon.krc", "")) as file_dialog:
+        with patch("moonlyrics.lyric_picker.QFileDialog.getOpenFileName", return_value=("moon.lrc", "")) as file_dialog:
             dialog.import_button.click()
-        self.assertIn("*.lrc *.yrc *.krc", file_dialog.call_args.args[-1])
-        self.assertEqual(worker.import_local.call_args.args[-1], "moon.krc")
+        self.assertTrue(file_dialog.call_args.args[-1].endswith(" (*.lrc)"))
+        self.assertEqual(worker.import_local.call_args.args[-1], "moon.lrc")
         c.accept_lyrics(c.lyric_request, None, "文件中没有可用的同步歌词")
         self.assertIs(c.glass.view.lyrics, original)
         self.assertFalse(dialog.busy)

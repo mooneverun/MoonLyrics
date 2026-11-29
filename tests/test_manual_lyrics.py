@@ -6,9 +6,11 @@ import tempfile
 from unittest import TestCase
 from unittest.mock import Mock
 
-from moonlyrics.lyrics import LyricsFinder, SearchCancelled, Track
+from moonlyrics.lyrics import LyricsFinder, LyricLine, SearchCancelled, Track
 from moonlyrics.styles import DEFAULTS
-from tests.test_word_lyrics import KRC, LRC, YRC, encode_krc
+
+
+LRC = "[00:01.00]臺灣\n[00:04.00]還有月光"
 
 
 class ManualFinderTests(TestCase):
@@ -62,7 +64,7 @@ class ManualFinderTests(TestCase):
         choices = self.finder.last_choices
         self.assertEqual([choice.identifier for choice in choices], [2, 1, 3])
         self.assertEqual(choices[0].reason, "selected")
-        self.assertTrue(auto.lines[0].words)
+        self.assertEqual(auto.lines[0], LyricLine(1, "首选"))
         selected, _ = self.finder.apply_candidate(self.track, "cn", order, choices[1])
         self.assertEqual(selected.artist, "Cover")
         self.assertEqual(self.finder.find(self.track, "cn", source_order=order)[0], selected)
@@ -77,17 +79,18 @@ class ManualFinderTests(TestCase):
     def test_local_import_accepts_supported_encodings_and_rejects_invalid_files(self):
         folder = Path(self.temp.name)
         for extension, raw in ((".lrc", LRC.encode("utf-8")), (".lrc", LRC.encode("utf-8-sig")),
-                               (".LRC", LRC.encode("gb18030")), (".yrc", YRC.encode("utf-8")),
-                               (".krc", encode_krc(KRC))):
+                               (".LRC", LRC.encode("gb18030"))):
             with self.subTest(extension=extension):
                 path = folder / ("moon" + extension)
                 path.write_bytes(raw)
                 document, _ = self.finder.import_local_lyrics(self.track, "cn", self.order, path)
                 self.assertEqual((document.source, document.title, document.artist), ("本地歌词", "Moon", "Luna"))
+                self.assertEqual(document.lines, (LyricLine(1, "台湾"), LyricLine(4, "还有月光")))
                 second = LyricsFinder(self.temp.name)
                 self.addCleanup(second.close)
                 self.assertEqual(second.find(self.track, "cn", source_order=self.order)[0], document)
-        for name, raw in (("plain.lrc", b"un-timed"), ("bad.lrc", b"\xff"), ("invalid.krc", b"krc1bad"),
+                self.assertEqual(second.diagnostics["requests"], 0)
+        for name, raw in (("plain.lrc", b"un-timed"), ("bad.lrc", b"\xff"),
                           ("large.lrc", b"x" * 1_000_001), ("wrong.txt", LRC.encode())):
             path = folder / name
             path.write_bytes(raw)

@@ -33,9 +33,9 @@ class ParserTests(TestCase):
             self.assertEqual(parse_synced_lrc(text, 100), ())
         self.assertEqual(parse_synced_lrc(SAMPLE, 100), parse_lrc(SAMPLE))
 
-    def test_timestamps_repeats_empty_cues_and_word_tags(self):
-        lines = parse_lrc("[ti:test]\n[00:03.5][00:08.500]<00:03.500>月光\n[00:01.00]开头\n[00:06.00]")
-        self.assertEqual([(x.time, x.text) for x in lines], [(1, "开头"), (3.5, "月光"), (6, ""), (8.5, "月光")])
+    def test_timestamps_repeats_empty_cues_and_strips_inline_tags(self):
+        lines = parse_lrc("[ti:test]\n[00:03.5][00:08.500]<00:03.500>月<00:04.00>光\n[00:01.00]开头\n[00:06.00]")
+        self.assertEqual(lines, (LyricLine(1, "开头"), LyricLine(3.5, "月光"), LyricLine(6, ""), LyricLine(8.5, "月光")))
         document = Lyrics(lines)
         self.assertEqual([document.index_at(t) for t in (0, 1, 6, 8.5, 100)], [-1, 0, 2, 3, 3])
 
@@ -145,7 +145,7 @@ class FinderTests(TestCase):
         bad = "[00:00.00]暂无歌词"
         self.finder._json = Mock(side_effect=[dict(status=200, candidates=[dict(id=str(i), accesskey="test",
             song=track.title, singer=track.artist, duration=100000) for i in (1, 2)]),
-            dict(content=""), dict(content=base64.b64encode(bad.encode()).decode()), dict(content=""),
+            dict(content=base64.b64encode(bad.encode()).decode()),
             dict(content=base64.b64encode(SAMPLE.encode()).decode())])
         self.assertEqual(len(self.finder._kugou([track]).lines), len(parse_lrc(SAMPLE)))
         self.assertEqual(self.finder._json.call_args.kwargs["id"], "2")
@@ -212,7 +212,7 @@ class FinderTests(TestCase):
         track = Track("月光", "歌手", duration=100)
         candidates = [dict(id=str(i), accesskey="test", song="月光", singer="歌手", duration=100000) for i in range(2)]
         self.finder._json = Mock(side_effect=[dict(status=200, candidates=candidates),
-                                             dict(content=""), dict(content="not-base64!"), dict(content=""),
+                                             dict(content="not-base64!"),
                                              dict(content=base64.b64encode(SAMPLE.encode()).decode())])
         self.finder._lrclib = Mock(return_value=None)
         self.finder._aliases = Mock(return_value=[track])
@@ -414,6 +414,8 @@ class FinderTests(TestCase):
             dict(id="correct", accesskey="test", song="月光", singer="歌手", duration=100000)]), dict(content=payload)])
         found, _ = self.finder.find(Track("月光", "歌手", duration=100))
         self.assertTrue(found.lines)
+        self.assertEqual(self.finder._json.call_count, 2)
+        self.assertEqual(self.finder._json.call_args.kwargs["fmt"], "lrc")
         self.assertEqual(self.finder._json.call_args.kwargs["id"], "correct")
         self.assertEqual(self.finder._json.call_args_list[0].kwargs["keyword"], "歌手 - 月光")
 
